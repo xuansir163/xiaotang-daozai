@@ -916,14 +916,14 @@ impl App {
             + ChronoDuration::days(self.todo_week_offset as i64 * 7);
         let sunday = monday + ChronoDuration::days(6);
 
-        // 标题 + 周切换（日期标签两侧，避开右上角齿轮与视图切换按钮）
+        // 标题留在顶栏左侧；周切换单独下移一行，避开顶栏居中的日期与时间。
         c.text(15.0, 25.0, "待办周历", size::TITLE, W::Bold, theme::WHITE, H::Left);
         let label = format!("{}月{}日 - {}月{}日", monday.month(), monday.day(), sunday.month(), sunday.day());
-        c.centered_text(210.0, 26.0, &label, size::SMALL, W::Regular, muted, H::Center);
-        c.centered_text(138.0, 25.0, "‹", 16.0, W::Regular, muted, H::Center);
-        c.centered_text(282.0, 25.0, "›", 16.0, W::Regular, muted, H::Center);
-        if c.hit(128.0, 12.0, 22.0, 22.0, "todo-week-prev").clicked() { self.todo_week_offset -= 1; }
-        if c.hit(272.0, 12.0, 22.0, 22.0, "todo-week-next").clicked() { self.todo_week_offset += 1; }
+        c.centered_text(210.0, 43.0, &label, size::SMALL, W::Regular, muted, H::Center);
+        c.centered_text(138.0, 42.0, "‹", 15.0, W::Regular, muted, H::Center);
+        c.centered_text(282.0, 42.0, "›", 15.0, W::Regular, muted, H::Center);
+        if c.hit(128.0, 29.0, 22.0, 20.0, "todo-week-prev").clicked() { self.todo_week_offset -= 1; }
+        if c.hit(272.0, 29.0, 22.0, 20.0, "todo-week-next").clicked() { self.todo_week_offset += 1; }
 
         // 每列 x 坐标：面板宽 419，左右留 15，7 列均分
         let col_w = 54.0;
@@ -946,16 +946,17 @@ impl App {
             }
         }
 
-        let top = 42.0;
+        let top = 52.0;
+        let col_h = 150.0;
         let ctx = c.ui.ctx().clone();
         for d in 0..7 {
             let date = monday + ChronoDuration::days(d as i64);
             let x = x0 + d as f32 * col_w;
             let is_today = date == today;
             // 列背景
-            c.fill(x, top, col_w - 3.0, 158.0, 8.0,
+            c.fill(x, top, col_w - 3.0, col_h, 8.0,
                 if is_today { Color32::from_rgb(30, 48, 66) } else { Color32::from_rgb(26, 26, 29) });
-            if is_today { c.stroke(x, top, col_w - 3.0, 158.0, 8.0, 1.0, paint::alpha(accent, 0.7)); }
+            if is_today { c.stroke(x, top, col_w - 3.0, col_h, 8.0, 1.0, paint::alpha(accent, 0.7)); }
             // 星期 + 日期
             c.centered_text(x + (col_w - 3.0) / 2.0, top + 16.0, week_names[d], size::SMALL, W::Semibold,
                 if is_today { accent } else { muted }, H::Center);
