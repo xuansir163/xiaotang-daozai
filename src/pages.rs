@@ -916,8 +916,7 @@ impl App {
             + ChronoDuration::days(self.todo_week_offset as i64 * 7);
         let sunday = monday + ChronoDuration::days(6);
 
-        // 标题留在顶栏左侧；周切换单独下移一行，避开顶栏居中的日期与时间。
-        c.text(15.0, 25.0, "待办周历", size::TITLE, W::Bold, theme::WHITE, H::Left);
+        // 标题由通用顶栏绘制（待办 · 周历/清单），这里只画周切换行，避免文字重叠。
         let label = format!("{}月{}日 - {}月{}日", monday.month(), monday.day(), sunday.month(), sunday.day());
         c.centered_text(210.0, 43.0, &label, size::SMALL, W::Regular, muted, H::Center);
         c.centered_text(138.0, 42.0, "‹", 15.0, W::Regular, muted, H::Center);
