@@ -697,6 +697,24 @@ impl TodoList {
         order.sort_by_key(|&i|{let item=&self.items[i];(item.done_for(today),!item.scheduled_on(today))});
         order
     }
+
+    /// 清单页用：统计全部待办，不限今天。
+    pub fn progress_all(&self) -> (usize, usize) {
+        let done = self.items.iter().filter(|i| i.done_on.is_some()).count();
+        (done, self.items.len())
+    }
+
+    /// 清单页用：未完成在前，按截止日期从新到旧，已完成沉底。
+    pub fn display_order_all(&self) -> Vec<usize> {
+        let mut order: Vec<_> = (0..self.items.len()).collect();
+        order.sort_by(|&a, &b| {
+            let ia = &self.items[a];
+            let ib = &self.items[b];
+            ia.done_on.is_some().cmp(&ib.done_on.is_some())
+                .then_with(|| ib.due.cmp(&ia.due))
+        });
+        order
+    }
 }
 
 #[derive(Clone, Debug)]
