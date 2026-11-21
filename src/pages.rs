@@ -996,6 +996,8 @@ impl App {
                 c.text(x + 6.0, top + 48.0 + 4.0 * 26.0 + 6.0, &format!("+{more}"), 8.0, W::Regular, muted, H::Left);
             }
         }
+        c.text(15.0, 211.0, &format!("共 {} 项 · 切到「清单」查看全部", self.todos.items.len()),
+            size::TINY, W::Regular, theme::DIM, H::Left);
     }
 
     pub(crate) fn page_todo(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
@@ -1033,14 +1035,14 @@ impl App {
         if self.todo_choosing{paint::close(&edc,135.0,109.0,3.5,theme::WHITE);}else{paint::pencil(&edc,135.0,109.0,11.0,theme::WHITE);}
         edc.text(145.0, 112.5, if self.todo_choosing{"取消"}else{"改一下"}, size::BODY, W::Regular, theme::WHITE, H::Left);
 
-        c.fill(196.0, 31.0, 181.0, 93.0, 12.0, theme::CARD);
+        c.fill(196.0, 31.0, 181.0, 96.0, 12.0, theme::CARD);
         let editing = self.adding || self.editing.is_some();
         if count == 0 && !editing {
             paint::checklist(c, 286.5, 64.0, 32.0, Color32::from_gray(150), Color32::from_rgb(52, 54, 58));
             c.text(286.5, 99.0, "今天还没有安排", size::SMALL, W::Regular, theme::GRAY, H::Center);
         } else {
             let mut row = 0;
-            let row_y = |r: usize| 46.0 + r as f32 * 22.0;
+            let row_y = |r: usize| 44.0 + r as f32 * 18.0;
             if editing {
                 // 输入行（文本框本身由 app::input_field 放置）
                 let y = row_y(0);
@@ -1054,7 +1056,7 @@ impl App {
                 row = 1;
             }
             let ctx = c.ui.ctx().clone();
-            let cap = if editing { 2 } else { 3 };
+            let cap = if editing { 4 } else { 5 };
             let mut shown = 0;
             for &i in order.iter().skip(self.todo_first.min(count.saturating_sub(1))) {
                 if shown >= cap {
@@ -1117,7 +1119,7 @@ impl App {
                 if delete {
                     self.todos.items.remove(i);
                     if let Some(index)=self.editing.as_mut(){if i<*index{*index-=1;}}
-                    self.todos.save();self.todo_first=self.todo_first.min(self.todos.items.len().saturating_sub(3));break;
+                    self.todos.save();self.todo_first=self.todo_first.min(self.todos.items.len().saturating_sub(5));break;
                 }
                 if r.clicked() && !edit_this && !reminder_clicked && !today_item {
                     self.say(format!("{}的待办，今天不用做", crate::model::repeat_label(item.repeat)));
@@ -1135,9 +1137,9 @@ impl App {
             }
             let rest = count.saturating_sub(shown + self.editing.map(|_|1).unwrap_or(0));
             if self.todo_choosing{
-                c.text(370.0,120.0,if rest>0{"点选修改 · 滚轮查看"}else{"点击要修改的事项"},size::TINY,W::Regular,theme::GRAY,H::Right);
+                c.text(370.0,124.0,if rest>0{"点选修改 · 滚轮查看"}else{"点击要修改的事项"},size::TINY,W::Regular,theme::GRAY,H::Right);
             }else if rest > 0 {
-                c.text(370.0, 120.0, &format!("共 {count} 项 · 滚轮查看"), size::TINY, W::Regular, theme::DIM, H::Right);
+                c.text(370.0, 124.0, &format!("共 {count} 项 · 滚轮查看"), size::TINY, W::Regular, theme::DIM, H::Right);
             }
         }
 
