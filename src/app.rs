@@ -847,6 +847,8 @@ pub struct App {
     pub(crate) pending: Vec<Cmd>,
     pub(crate) todo_first: usize,
     pub(crate) todo_choosing: bool,
+    /// 外部同步脚本刚改过 todo.txt 时用于节流重载（秒）
+    pub(crate) todo_reload_at: f64,
     /// 待办页视图：false=清单，true=一周日历
     pub(crate) todo_week_view: bool,
     /// 周历当前显示的周（相对本周偏移，0=本周）
@@ -1000,7 +1002,7 @@ impl App {
             forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: "尚未连接".into(),
             notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
-            todo_first: 0, todo_choosing: false, todo_week_view: false, todo_week_offset: 0, pet: Default::default(), last_drink: None,
+            todo_first: 0, todo_choosing: false, todo_reload_at: 0.0, todo_week_view: false, todo_week_offset: 0, pet: Default::default(), last_drink: None,
             toast: None, toast_below: false,
             last_input: 0.0, system_idle: None,
             last_cursor: None,
@@ -1814,6 +1816,18 @@ impl App {
         self.page_scroll_area=None;
     }
 
+    /// 外部同步脚本改动 todo.txt 后自动重载；内部保存后内容与序列化一致，不会误重载。
+    fn todo_reload_tick(&mut self) {
+        if self.t - self.todo_reload_at < 1.0 { return; }
+        self.todo_reload_at = self.t;
+        let path = crate::model::config_dir().join("todo.txt");
+        let Ok(text) = std::fs::read_to_string(&path) else { return; };
+        if text == self.todos.serialize() { return; }
+        self.todos = crate::model::TodoList::parse(&text);
+        self.todo_first = self.todo_first.min(self.todos.items.len().saturating_sub(1));
+        if let Some(i) = self.editing.as_mut() { *i = (*i).min(self.todos.items.len().saturating_sub(1)); }
+    }
+
     pub(crate) fn expanded_height(&self)->f32 {
         if self.page==CALENDAR_PAGE {CALENDAR_H}else if self.page==WEATHER_PAGE {WEATHER_H}else if self.page==TODO_PAGE&&self.todo_week_view {CALENDAR_H}else if self.page==6{176.0}else if self.page==5&&self.mail.open_uid.is_some(){236.0}else{PH}
     }
@@ -1830,6 +1844,7 @@ impl App {
         let elapsed = self.last_t.map(|at| (env.t - at).max(0.0) as f32).unwrap_or(0.0);
         self.last_t = Some(env.t);
         self.t = env.t;
+        self.todo_reload_tick();
         self.fullscreen_hidden=env.fullscreen_hidden;
         self.quota_tick();
         self.weather_tick();
