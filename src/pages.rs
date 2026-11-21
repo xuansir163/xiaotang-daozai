@@ -8,6 +8,7 @@ use crate::paint::{self, capsule, mix, Card, H};
 use crate::smtc::Transport;
 use crate::theme::{self, size, W};
 use eframe::egui::{self, Color32, Pos2, Rect};
+use chrono::{Datelike, Duration as ChronoDuration, NaiveDate};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 /// 剪贴板分栏一屏显示的条数。
@@ -904,7 +905,113 @@ impl App {
     }
 
     // ================= 待办 =================
-    pub(crate) fn page_todo(&mut self, c: &Card, env: &Env, _cmds: &mut Vec<Cmd>) {
+    /// 待办的一周日历视图：周一~周日 7 列，按到期日/每周重复把待办归到对应日子。
+    pub(crate) fn page_todo_week(&mut self, c: &Card, env: &Env, _cmds: &mut Vec<Cmd>) {
+        let accent = theme::BLUE;
+        let muted = theme::DIM;
+        let today = NaiveDate::parse_from_str(&env.today, "%Y-%m-%d")
+            .unwrap_or_else(|_| chrono::Local::now().date_naive());
+        // 本周周一
+        let monday = today - ChronoDuration::days(today.weekday().num_days_from_monday() as i64)
+            + ChronoDuration::days(self.todo_week_offset as i64 * 7);
+        let sunday = monday + ChronoDuration::days(6);
+
+        // 标题 + 周切换（日期标签两侧，避开右上角齿轮与视图切换按钮）
+        c.text(15.0, 25.0, "待办周历", size::TITLE, W::Bold, theme::WHITE, H::Left);
+        let label = format!("{}月{}日 - {}月{}日", monday.month(), monday.day(), sunday.month(), sunday.day());
+        c.centered_text(210.0, 26.0, &label, size::SMALL, W::Regular, muted, H::Center);
+        c.centered_text(138.0, 25.0, "‹", 16.0, W::Regular, muted, H::Center);
+        c.centered_text(282.0, 25.0, "›", 16.0, W::Regular, muted, H::Center);
+        if c.hit(128.0, 12.0, 22.0, 22.0, "todo-week-prev").clicked() { self.todo_week_offset -= 1; }
+        if c.hit(272.0, 12.0, 22.0, 22.0, "todo-week-next").clicked() { self.todo_week_offset += 1; }
+
+        // 每列 x 坐标：面板宽 419，左右留 15，7 列均分
+        let col_w = 54.0;
+        let x0 = 15.0;
+        let week_names = ["一", "二", "三", "四", "五", "六", "日"];
+
+        // 先把每条待办归入本周的某一天（可重复项按星期几）
+        // bucket[i] = Vec<待办索引>
+        let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); 7];
+        for (i, item) in self.todos.items.iter().enumerate() {
+            if item.is_repeating() {
+                for d in 0..7 {
+                    if item.repeat & (1 << d) != 0 { buckets[d].push(i); }
+                }
+            } else if let Some(due) = item.due.as_deref() {
+                if let Ok(dd) = NaiveDate::parse_from_str(due.get(..10).unwrap_or(""), "%Y-%m-%d") {
+                    let offset = (dd - monday).num_days();
+                    if (0..7).contains(&offset) { buckets[offset as usize].push(i); }
+                }
+            }
+        }
+
+        let top = 42.0;
+        let ctx = c.ui.ctx().clone();
+        for d in 0..7 {
+            let date = monday + ChronoDuration::days(d as i64);
+            let x = x0 + d as f32 * col_w;
+            let is_today = date == today;
+            // 列背景
+            c.fill(x, top, col_w - 3.0, 158.0, 8.0,
+                if is_today { Color32::from_rgb(30, 48, 66) } else { Color32::from_rgb(26, 26, 29) });
+            if is_today { c.stroke(x, top, col_w - 3.0, 158.0, 8.0, 1.0, paint::alpha(accent, 0.7)); }
+            // 星期 + 日期
+            c.centered_text(x + (col_w - 3.0) / 2.0, top + 16.0, week_names[d], size::SMALL, W::Semibold,
+                if is_today { accent } else { muted }, H::Center);
+            let day_col = if is_today { theme::WHITE } else if date.month() != monday.month() { Color32::from_gray(110) } else { Color32::from_gray(219) };
+            c.centered_text(x + (col_w - 3.0) / 2.0, top + 32.0, &date.day().to_string(), 13.0, W::Semibold, day_col, H::Center);
+
+            // 当天待办
+            let day_str = date.format("%Y-%m-%d").to_string();
+            for (row, &idx) in buckets[d].iter().enumerate().take(4) {
+                let item = self.todos.items[idx].clone();
+                let y = top + 48.0 + row as f32 * 26.0;
+                let checked = item.done_for(&day_str);
+                let ct = ctx.animate_bool_with_time(
+                    egui::Id::new(("todo-week-check", idx, day_str.as_str())), checked, 0.22);
+                // 勾选圈
+                c.ring(x + 9.0, y + 5.0, 4.6, 1.2, paint::alpha(Color32::from_gray(120), 1.0 - ct));
+                if ct > 0.0 {
+                    c.circle(x + 9.0, y + 5.0, 5.6 * ct.min(1.0), theme::GREEN);
+                    paint::check(c, x + 9.0, y + 5.0, 5.4, smoothstep(0.3, 1.0, ct), 1.3, Color32::BLACK);
+                }
+                // 标题（最多两行）
+                let text = c.fit(&item.text, 8.5, W::Regular, col_w - 18.0);
+                let tcol = mix(Color32::from_gray(220), Color32::from_gray(100), ct);
+                c.text(x + 17.0, y + 8.0, &text, 8.5, W::Regular, tcol, H::Left);
+                // 重复标记
+                if item.is_repeating() && row == 0 {
+                    c.text(x + 6.0, y + 20.0, "↻", 7.5, W::Regular, accent, H::Left);
+                }
+                // 点击勾选
+                if c.hit(x + 2.0, y - 3.0, col_w - 7.0, 22.0, ("todo-week-item", idx, d)).clicked() {
+                    self.todos.items[idx].toggle(&day_str);
+                    self.todos.save();
+                }
+            }
+            let more = buckets[d].len().saturating_sub(4);
+            if more > 0 {
+                c.text(x + 6.0, top + 48.0 + 4.0 * 26.0 + 6.0, &format!("+{more}"), 8.0, W::Regular, muted, H::Left);
+            }
+        }
+    }
+
+    pub(crate) fn page_todo(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
+        // 一周日历 / 清单 视图切换入口（标题行右侧、齿轮左侧）
+        let (vw, vc) = capsule(c, 300.0, 8.0, 62.0, 20.0, "todo-view-toggle",
+            if self.todo_week_view { theme::BLUE_DEEP } else { theme::BTN },
+            if self.todo_week_view { theme::BLUE } else { theme::BTN_HOVER });
+        vc.centered_text(331.0, 19.0, if self.todo_week_view { "清单" } else { "周历" },
+            size::SMALL, W::Regular, theme::WHITE, H::Center);
+        if vw.clicked() {
+            self.todo_week_view = !self.todo_week_view;
+            self.h.target = self.expanded_height();
+        }
+        if self.todo_week_view {
+            self.page_todo_week(c, env, cmds);
+            return;
+        }
         // 今天未完成优先，已完成沉底；不在今天的重复待办变暗显示、不能勾选。
         let (done, total) = self.todos.progress(&env.today);
         let order = self.todos.display_order(&env.today);
