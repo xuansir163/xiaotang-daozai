@@ -999,11 +999,12 @@ impl App {
     }
 
     pub(crate) fn page_todo(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
-        // 一周日历 / 清单 视图切换入口（标题行右侧、齿轮左侧）
-        let (vw, vc) = capsule(c, 300.0, 8.0, 62.0, 20.0, "todo-view-toggle",
+        // 一周日历 / 清单 视图切换入口：放在标题右侧、顶栏日期左侧，
+        // 避免遮住顶栏右侧的音乐播放竖条。
+        let (vw, vc) = capsule(c, 92.0, 8.0, 52.0, 20.0, "todo-view-toggle",
             if self.todo_week_view { theme::BLUE_DEEP } else { theme::BTN },
             if self.todo_week_view { theme::BLUE } else { theme::BTN_HOVER });
-        vc.centered_text(331.0, 19.0, if self.todo_week_view { "清单" } else { "周历" },
+        vc.centered_text(118.0, 19.0, if self.todo_week_view { "清单" } else { "周历" },
             size::SMALL, W::Regular, theme::WHITE, H::Center);
         if vw.clicked() {
             self.todo_week_view = !self.todo_week_view;
