@@ -1016,15 +1016,15 @@ impl App {
             self.page_todo_week(c, env, cmds);
             return;
         }
-        // 清单页展示全部待办（不只今天）：未完成在前、截止日期新的在前、已完成沉底。
-        let (done, total) = self.todos.progress_all();
-        let order = self.todos.display_order_all();
+        // 今天未完成优先，已完成沉底；不在今天的重复待办变暗显示、不能勾选。
+        let (done, total) = self.todos.progress(&env.today);
+        let order = self.todos.display_order(&env.today);
         let count = order.len();
         let pop = self.todo_pop.pos.abs().min(0.4);
         let hc = c.scaled(60.0, 50.0, 1.0 + pop * 0.25);
         let w = hc.text(42.0, 61.0, &format!("{done}"), size::HERO, W::Bold, if done > 0 && done == total { theme::GREEN } else { theme::WHITE }, H::Left);
         hc.text(42.0 + w, 61.0, &format!("/{total}"), size::HERO, W::Bold, theme::WHITE, H::Left);
-        c.text(42.0, 78.0, "全部已完成", size::SMALL, W::Regular, theme::GRAY, H::Left);
+        c.text(42.0, 78.0, "已完成", size::SMALL, W::Regular, theme::GRAY, H::Left);
 
         let (add, ac) = capsule(c, 41.0, 96.0, 74.0, 26.0, "t-add", theme::BTN, theme::BTN_HOVER);
         paint::plus(&ac, 56.0, 109.0, 6.2, theme::WHITE, Color32::BLACK);
@@ -1086,9 +1086,7 @@ impl App {
                 // 每周重复：文字右侧小标签（周一三五 / 工作日 / 每天）。
                 let tag = crate::model::repeat_tag(item.repeat);
                 let tag_w = if tag.is_empty() { 0.0 } else { c.text_w(&tag, size::TINY, W::Regular) + 6.0 };
-                let date_tag = item.due.as_deref().and_then(|d| d.get(5..10)).unwrap_or("");
-                let display_text = if date_tag.is_empty() { item.text.clone() } else { format!("{} {}", date_tag, item.text) };
-                let text = c.fit(&display_text, size::BODY, W::Regular, 104.0 - tag_w);
+                let text = c.fit(&item.text, size::BODY, W::Regular, 104.0 - tag_w);
                 let repeat_hint = if item.is_repeating() { format!("\n{}{}", crate::model::repeat_label(item.repeat), if today_item { "" } else { " · 今天不用做" }) } else { String::new() };
                 r.clone().on_hover_text(format!("{}{}{}",item.text,repeat_hint,item.reminder_text().map(|d|format!("\n提醒：{d}")).unwrap_or_default()));
                 let tcol = mix(Color32::from_gray(235), Color32::from_gray(110), ct);
