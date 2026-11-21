@@ -561,9 +561,15 @@ impl TodoItem {
 
     pub fn is_repeating(&self) -> bool { self.repeat & REPEAT_ALL != 0 }
 
-    /// 这一天是否要做：一次性待办每天都显示；重复待办只在选中的星期几显示。
+    /// 这一天是否要做：一次性待办按截止日期（无日期则每天显示）；重复待办只在选中的星期几显示。
     pub fn scheduled_on(&self, today: &str) -> bool {
-        !self.is_repeating() || weekday_bit(today).is_some_and(|bit| self.repeat & bit != 0)
+        if self.is_repeating() {
+            weekday_bit(today).is_some_and(|bit| self.repeat & bit != 0)
+        } else if let Some(due) = self.due.as_deref() {
+            due.get(..10) == Some(today)
+        } else {
+            true
+        }
     }
 
     /// 今天是否已完成：重复待办第二天自动变回未完成。
@@ -950,9 +956,9 @@ mod tests {
         assert!(!w.reminder_due("2026-11-03 10:00"), "不在选中的星期几不提醒");
         let o = &loaded.items[1];
         assert_eq!((o.repeat, o.reminded, o.done_on.as_deref()), (0, true, Some("2026-11-01")));
-        assert!(o.done_for("2026-11-09") && o.scheduled_on("2026-11-03"));
-        assert_eq!(loaded.progress("2026-11-03"), (1, 1));
-        assert_eq!(loaded.progress("2026-11-04"), (1, 2));
+        assert!(o.done_for("2026-11-09") && o.scheduled_on("2026-11-01") && !o.scheduled_on("2026-11-03"));
+        assert_eq!(loaded.progress("2026-11-03"), (0, 0));
+        assert_eq!(loaded.progress("2026-11-04"), (0, 1));
         assert_eq!(loaded.display_order("2026-11-03"), vec![0, 1],"已完成事项应排在其他日期的未完成事项后面");
         assert_eq!(repeat_label(REPEAT_WORKDAYS), "工作日");
         assert_eq!(repeat_label(0b101_0101), "每周一、三、五、日");
