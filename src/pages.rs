@@ -1014,9 +1014,12 @@ impl App {
             self.page_todo_week(c, env, cmds);
             return;
         }
-        // 今天未完成优先，已完成沉底；不在今天的重复待办变暗显示、不能勾选。
+        // 清单页只显示当天待办：未完成优先，已完成沉底。
         let (done, total) = self.todos.progress(&env.today);
-        let order = self.todos.display_order(&env.today);
+        let order: Vec<usize> = self.todos.display_order(&env.today)
+            .into_iter()
+            .filter(|&i| self.todos.items[i].scheduled_on(&env.today))
+            .collect();
         let count = order.len();
         let pop = self.todo_pop.pos.abs().min(0.4);
         let hc = c.scaled(60.0, 50.0, 1.0 + pop * 0.25);
@@ -1027,7 +1030,7 @@ impl App {
         let (add, ac) = capsule(c, 41.0, 96.0, 74.0, 26.0, "t-add", theme::BTN, theme::BTN_HOVER);
         paint::plus(&ac, 56.0, 109.0, 6.2, theme::WHITE, Color32::BLACK);
         ac.text(67.0, 112.5, "加一个", size::BODY, W::Regular, theme::WHITE, H::Left);
-        let can_edit = !self.todos.items.is_empty() && !self.adding && self.editing.is_none();
+        let can_edit = count > 0 && !self.adding && self.editing.is_none();
         let ec = if can_edit { c.clone() } else { c.faded(0.45) };
         let (edit, edc) = capsule(&ec, 121.0, 96.0, 68.0, 26.0, "t-edit", theme::BTN, if can_edit { theme::BTN_HOVER } else { theme::BTN });
         if self.todo_choosing{paint::close(&edc,135.0,109.0,3.5,theme::WHITE);}else{paint::pencil(&edc,135.0,109.0,11.0,theme::WHITE);}

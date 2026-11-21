@@ -555,7 +555,8 @@ impl App {
                     self.notice=None;if is_power{return;}if is_focus{self.pomo.running=true;}else if a.page<6{
                         self.show_page(a.page);
                         if a.page==4 {
-                            let order=self.todos.display_order(&self.today);
+                            let order:Vec<_>=self.todos.display_order(&self.today).into_iter()
+                                .filter(|&i|self.todos.items[i].scheduled_on(&self.today)).collect();
                             if let Some(index)=order.iter().position(|&i|self.todos.items[i].text==a.body && !self.todos.items[i].done_for(&self.today)){
                                 self.todo_first=index.min(order.len().saturating_sub(3));
                             }

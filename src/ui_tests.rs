@@ -5281,7 +5281,7 @@ fn todo_notice_view_locates_the_reminded_task() {
     for _ in 0..60 {h.frame(vec![]);}
     h.click_text("查看");
     assert_eq!(h.app.page,4);
-    assert!(h.app.todo_first>=2,"打开待办页时应能看到收到提醒的任务");
+    assert!(h.app.todo_first>=4,"打开待办页时应能看到收到提醒的任务");
 }
 
 #[test]
