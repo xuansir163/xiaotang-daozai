@@ -2692,10 +2692,10 @@ fn wheel_overflowing_shelf_stays_at_both_edges(){
 #[test]
 fn wheel_overflowing_todos_stay_at_both_edges(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    for count in [8,12]{
+    for count in [4,8]{
         h.app.todos.items=(0..count).map(|i|crate::model::TodoItem{text:format!("任务 {i}"),..Default::default()}).collect();
         h.app.todo_first=0;h.app.show_page(4);
-        let last=count-5;
+        let last=count-3;
         for (delta,first) in [(40.0_f32,0),(-40.0,1),(-400.0,last),(-40.0,last),(40.0,last-1),(400.0,0),(40.0,0)]{
             h.hover(H::local(300.0,60.0),0.3);
             for _ in 0..(delta.abs() as usize/40){h.wheel(delta.signum()*40.0);}
