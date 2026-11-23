@@ -986,12 +986,22 @@ impl App {
                 if item.is_repeating() && row == 0 {
                     c.text(x + 6.0, y + 20.0, "↻", 7.5, W::Regular, accent, H::Left);
                 }
-                // 点击勾选；已取消的条目点击 = 恢复为待办
-                if c.hit(x + 2.0, y - 3.0, col_w - 7.0, 22.0, ("todo-week-item", idx, d)).clicked() {
+                // 点击勾选；已取消的条目点击 = 恢复为待办；右键：取消/恢复、编辑与提醒、取消提醒
+                let r = c.hit(x + 2.0, y - 3.0, col_w - 7.0, 22.0, ("todo-week-item", idx, d))
+                    .on_hover_text("点击勾选/恢复 · 右键：取消这条待办");
+                let mut edit_this = false;
+                r.context_menu(|ui| {
+                    if ui.button("编辑与提醒…").clicked() { edit_this = true; ui.close_menu(); }
+                    if ui.button("取消提醒").clicked() { self.todos.items[idx].due = None; self.todos.save(); ui.close_menu(); }
+                    let cancel_label = if item.cancelled { "恢复这条待办" } else { "取消这条待办" };
+                    if ui.button(cancel_label).clicked() { self.todos.items[idx].cancelled = !item.cancelled; self.todos.save(); ui.close_menu(); }
+                });
+                if r.clicked() && !edit_this {
                     if self.todos.items[idx].cancelled { self.todos.items[idx].cancelled = false; }
                     else { self.todos.items[idx].toggle(&day_str); }
                     self.todos.save();
                 }
+                if edit_this { self.open_task_dialog(idx); }
             }
             let more = buckets[d].len().saturating_sub(4);
             if more > 0 {
