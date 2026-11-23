@@ -1036,11 +1036,11 @@ impl App {
             self.page_todo_week(c, env, cmds);
             return;
         }
-        // 清单页只显示当天待办：未完成优先，已完成沉底。
+        // 清单页只显示当天待办：未完成优先，已完成沉底，已取消的留在列表里（灰化 ✕，点一下恢复）。
         let (done, total) = self.todos.progress(&env.today);
         let order: Vec<usize> = self.todos.display_order(&env.today)
             .into_iter()
-            .filter(|&i| self.todos.items[i].scheduled_on(&env.today))
+            .filter(|&i| self.todos.items[i].belongs_to(&env.today))
             .collect();
         let count = order.len();
         let pop = self.todo_pop.pos.abs().min(0.4);
@@ -1113,7 +1113,8 @@ impl App {
                 let tag_w = if tag.is_empty() { 0.0 } else { c.text_w(&tag, size::TINY, W::Regular) + 6.0 };
                 let text = c.fit(&item.text, size::BODY, W::Regular, 104.0 - tag_w);
                 let repeat_hint = if item.is_repeating() { format!("\n{}{}", crate::model::repeat_label(item.repeat), if today_item { "" } else { " · 今天不用做" }) } else { String::new() };
-                r.clone().on_hover_text(format!("{}{}{}",item.text,repeat_hint,item.reminder_text().map(|d|format!("\n提醒：{d}")).unwrap_or_default()));
+                let cancel_hint = if item.cancelled { "\n已取消 · 点击恢复为待办" } else { "" };
+                r.clone().on_hover_text(format!("{}{}{}{}",item.text,cancel_hint,repeat_hint,item.reminder_text().map(|d|format!("\n提醒：{d}")).unwrap_or_default()));
                 let tcol = mix(Color32::from_gray(235), Color32::from_gray(110), ct);
                 let tw = rc.text(223.0, y + 3.8, &text, size::BODY, W::Regular, tcol, H::Left);
                 if !tag.is_empty() {

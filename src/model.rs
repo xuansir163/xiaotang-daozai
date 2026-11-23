@@ -571,10 +571,9 @@ impl TodoItem {
 
     pub fn is_repeating(&self) -> bool { self.repeat & REPEAT_ALL != 0 }
 
-    /// 这一天是否要做：一次性待办按截止日期（无日期则每天显示）；重复待办只在选中的星期几显示。
-    /// 已取消的待办不再算「要做」。
-    pub fn scheduled_on(&self, today: &str) -> bool {
-        if self.cancelled { return false; }
+    /// 这一天是否落在它的日程里：一次性待办按截止日期（无日期则每天显示）；重复待办只在选中的星期几显示。
+    /// 不看取消状态——清单页要保留已取消的条目，所以这里只判断「日期归属」。
+    pub fn belongs_to(&self, today: &str) -> bool {
         if self.is_repeating() {
             weekday_bit(today).is_some_and(|bit| self.repeat & bit != 0)
         } else if let Some(due) = self.due.as_deref() {
@@ -582,6 +581,11 @@ impl TodoItem {
         } else {
             true
         }
+    }
+
+    /// 这一天是否「要做」：落在日程里且没被取消。进度统计、提醒都用它。
+    pub fn scheduled_on(&self, today: &str) -> bool {
+        !self.cancelled && self.belongs_to(today)
     }
 
     /// 今天是否已完成：重复待办第二天自动变回未完成；已取消不算完成。
@@ -1015,6 +1019,8 @@ mod tests {
         let item = &list.items[0];
         assert!(item.cancelled);
         assert!(!item.scheduled_on("2026-11-23"), "已取消不计入当天待办");
+        assert!(item.belongs_to("2026-11-23"), "已取消仍属于当天：清单页要保留显示");
+        assert!(!item.belongs_to("2026-11-24"), "已取消不跑到别的日期去");
         assert!(!item.done_for("2026-11-23"), "已取消不算完成");
         assert!(!item.reminder_due("2026-11-23 12:00"), "已取消不提醒");
         assert_eq!(list.progress("2026-11-23"), (0, 0), "已取消不进进度统计");

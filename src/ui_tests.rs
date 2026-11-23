@@ -4349,6 +4349,23 @@ fn todo_week_page_gallery(){
 }
 
 #[test]
+#[ignore="按需导出清单页实际画面（含已取消条目）：DAOZAI_TODO_PREVIEW_DIR=目录"]
+fn todo_list_page_gallery(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let dest=std::path::PathBuf::from(std::env::var_os("DAOZAI_TODO_PREVIEW_DIR").expect("需指定预览目录"));std::fs::create_dir_all(&dest).unwrap();
+    let item=|text:&str,due:Option<&str>|crate::model::TodoItem{text:text.into(),due:due.map(str::to_owned),..Default::default()};
+    let mut h=H::new();h.app.settings.skin=crate::model::Skin::GlassDark;
+    h.app.todos.items=vec![
+        item("党员先锋社值班",Some("2026-11-04 16:00")),
+        crate::model::TodoItem{cancelled:true,..item("交实验报告",Some("2026-11-04"))},
+        item("明天的会",Some("2026-11-05")),
+    ];
+    h.app.show_page(4);
+    let mut raster=feature_raster();
+    shoot_feature(&mut h,&mut raster,&dest,"todo-list",90,Some(H::local(175.0,70.0)),"2026-11-04");
+}
+
+#[test]
 fn task_editor_saves_and_cancels_inside_island(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
     h.app.todos.items.push(crate::model::TodoItem{text:"准备会议".into(),done_on:None,due:None,reminded:false,..Default::default()});h.app.go(4,1.0);h.hover(H::local(300.0,60.0),0.8);h.app.open_task_dialog(0);

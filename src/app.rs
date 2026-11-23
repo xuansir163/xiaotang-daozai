@@ -1994,7 +1994,7 @@ impl App {
                             CALENDAR_PAGE if calendar_body=>Some((&mut self.calendar.view.first,calendar_max)),
                             4 if Rect::from_min_max(Pos2::new(196.0,31.0),Pos2::new(377.0,124.0)).contains(cursor) => {
                                 let today_count=self.todos.display_order(&env.today).into_iter()
-                                    .filter(|&i|self.todos.items[i].scheduled_on(&env.today)).count();
+                                    .filter(|&i|self.todos.items[i].belongs_to(&env.today)).count();
                                 Some((&mut self.todo_first,today_count.saturating_sub(3)))
                             },
                             3 if clipboard_body
