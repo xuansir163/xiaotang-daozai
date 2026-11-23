@@ -1417,6 +1417,31 @@ mod service {
     }
 
     #[test]
+    #[ignore = "需要本机已连接的邮箱，显式执行全部账号只读实测（DAOZAI_DATA_DIR 指向真实配置目录）"]
+    fn all_accounts_live_probe() {
+        let accounts = load_accounts();
+        println!("已配置账号：{}", accounts.len());
+        assert!(!accounts.is_empty(), "没有已配置的邮箱");
+        let mut failed = Vec::new();
+        for account in accounts.iter().filter(|a| a.enabled) {
+            let label = format!("{} ({})", account.email, account.provider.key());
+            match secrets::load(&account.credential_key()) {
+                Err(e) => { println!("{label} 读取凭据失败：{e}"); failed.push(label); continue; }
+                Ok(password) => match net::connect(account, &password) {
+                    Err(e) => { println!("{label} 登录失败：{e}"); failed.push(label); }
+                    Ok(mut session) => {
+                        let inbox = session.examine("INBOX");
+                        let unread = session.uid_search("UNSEEN").map(|s| s.len()).unwrap_or(0);
+                        println!("{label} 登录成功，INBOX={} 未读≈{unread}", if inbox.is_ok() { "ok" } else { "fail" });
+                        let _ = session.logout();
+                    }
+                },
+            }
+        }
+        assert!(failed.is_empty(), "以下账号连不上：{failed:?}");
+    }
+
+    #[test]
     #[ignore = "需要本机已连接的 QQ 邮箱，显式执行只读实测"]
     fn qq_live_read_only_probe() {
         let accounts=load_accounts();
