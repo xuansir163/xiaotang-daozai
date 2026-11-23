@@ -509,6 +509,8 @@ pub struct TodoItem {
     pub text: String,
     /// 一次性待办：完成日期；每周重复：最近一次完成的日期（只算当天）。YYYY-MM-DD
     pub done_on: Option<String>,
+    /// 已取消：不再提醒、不计入当天进度；仍按截止日期显示在周历（灰色 ✕）。
+    pub cancelled: bool,
     /// 本地日期与时间：YYYY-MM-DD HH:MM；每周重复只用其中的时间。
     pub due: Option<String>,
     pub reminded: bool,
@@ -562,7 +564,9 @@ impl TodoItem {
     pub fn is_repeating(&self) -> bool { self.repeat & REPEAT_ALL != 0 }
 
     /// 这一天是否要做：一次性待办按截止日期（无日期则每天显示）；重复待办只在选中的星期几显示。
+    /// 已取消的待办不再算「要做」。
     pub fn scheduled_on(&self, today: &str) -> bool {
+        if self.cancelled { return false; }
         if self.is_repeating() {
             weekday_bit(today).is_some_and(|bit| self.repeat & bit != 0)
         } else if let Some(due) = self.due.as_deref() {
@@ -572,8 +576,9 @@ impl TodoItem {
         }
     }
 
-    /// 今天是否已完成：重复待办第二天自动变回未完成。
+    /// 今天是否已完成：重复待办第二天自动变回未完成；已取消不算完成。
     pub fn done_for(&self, today: &str) -> bool {
+        if self.cancelled { return false; }
         if self.is_repeating() { self.done_on.as_deref() == Some(today) } else { self.done_on.is_some() }
     }
 
@@ -587,6 +592,7 @@ impl TodoItem {
     /// 只有日期、没有具体时刻的「全天待办」（如 Notion 镜像）没有到点概念，一律不提醒。
     pub fn reminder_due(&self, now: &str) -> bool {
         let Some(due) = self.due.as_deref() else { return false; };
+        if self.cancelled { return false; }
         // `YYYY-MM-DD` 只有 10 位；字符串比较 `due <= now` 会恒成立，导致全天待办整天反复弹窗。
         let Some(at) = due.get(11..16) else { return false; };
         let today = now.get(..10).unwrap_or("");
@@ -645,9 +651,10 @@ impl TodoList {
                 if text.is_empty() {
                     continue;
                 }
-                let done = (flag == "x" || repeat != 0) && when != "-";
+                let cancelled = flag == "c";
+                let done = (flag == "x" || repeat != 0) && when != "-" && !cancelled;
                 list.items.push(TodoItem {
-                    text, due, repeat,
+                    text, due, repeat, cancelled,
                     reminded: repeat == 0 && reminded_field == "1",
                     reminded_on: (repeat != 0 && reminded_field.len() == 10).then_some(reminded_field),
                     done_on: done.then(|| when.to_string()),
@@ -671,7 +678,9 @@ impl TodoList {
             .items
             .iter()
             .map(|i| {
-                let state = if i.is_repeating() {
+                let state = if i.cancelled {
+                    "c|-".to_string()
+                } else if i.is_repeating() {
                     format!("r{}|{}", i.repeat & REPEAT_ALL, i.done_on.as_deref().unwrap_or("-"))
                 } else {
                     i.done_on.as_ref().map(|d| format!("x|{d}")).unwrap_or_else(|| "o|-".into())
@@ -701,10 +710,10 @@ impl TodoList {
         (done, total)
     }
 
-    /// 今天未完成在前，其他日期的未完成其次，已完成沉底；原始存储顺序不变。
+    /// 今天未完成在前，其他日期的未完成其次，已完成沉底，已取消排最末；原始存储顺序不变。
     pub fn display_order(&self, today: &str) -> Vec<usize> {
         let mut order:Vec<_>=(0..self.items.len()).collect();
-        order.sort_by_key(|&i|{let item=&self.items[i];(item.done_for(today),!item.scheduled_on(today))});
+        order.sort_by_key(|&i|{let item=&self.items[i];(item.done_for(today)||item.cancelled,!item.scheduled_on(today),item.cancelled)});
         order
     }
 }
@@ -989,6 +998,37 @@ mod tests {
         timed.mark_reminded("2026-11-23 16:00");
         assert!(!timed.reminder_due("2026-11-23 16:01"));
         assert_eq!(timed.reminder_text().as_deref(), Some("2026-11-23 16:00"));
+    }
+
+    #[test]
+    fn cancelled_todos_are_quiet_and_restorable() {
+        let list = TodoList::parse("c|-|@due:2026-11-23|0|已取消的事\n");
+        assert_eq!(list.items.len(), 1);
+        let item = &list.items[0];
+        assert!(item.cancelled);
+        assert!(!item.scheduled_on("2026-11-23"), "已取消不计入当天待办");
+        assert!(!item.done_for("2026-11-23"), "已取消不算完成");
+        assert!(!item.reminder_due("2026-11-23 12:00"), "已取消不提醒");
+        assert_eq!(list.progress("2026-11-23"), (0, 0), "已取消不进进度统计");
+        // 恢复：清掉 cancelled 后回到普通待办。
+        let mut restored = item.clone();
+        restored.cancelled = false;
+        assert!(restored.scheduled_on("2026-11-23"));
+        // 序列化往返：恢复后不再是 c| 行。
+        let round = TodoList::parse(&TodoList { items: vec![restored] }.serialize());
+        assert_eq!(round.items.len(), 1);
+        assert!(!round.items[0].cancelled);
+        // 排序：未完成在前、已完成沉底、已取消排最末。
+        let mut a = TodoItem::new("普通");
+        a.due = Some("2026-11-23".into());
+        let mut b = TodoItem::new("完成");
+        b.due = Some("2026-11-23".into());
+        b.toggle("2026-11-23");
+        let mut cc = TodoItem::new("取消");
+        cc.due = Some("2026-11-23".into());
+        cc.cancelled = true;
+        let l2 = TodoList { items: vec![cc, b, a] };
+        assert_eq!(l2.display_order("2026-11-23"), vec![2, 1, 0], "未完成在前、已完成沉底、已取消最末");
     }
 
     #[test]

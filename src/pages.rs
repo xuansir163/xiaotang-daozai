@@ -967,14 +967,16 @@ impl App {
             for (row, &idx) in buckets[d].iter().enumerate().take(4) {
                 let item = self.todos.items[idx].clone();
                 let y = top + 48.0 + row as f32 * 26.0;
-                let checked = item.done_for(&day_str);
+                let checked = item.done_for(&day_str) || item.cancelled;
                 let ct = ctx.animate_bool_with_time(
                     egui::Id::new(("todo-week-check", idx, day_str.as_str())), checked, 0.22);
-                // 勾选圈
+                // 勾选圈（已取消显示灰底 ✕）
                 c.ring(x + 9.0, y + 5.0, 4.6, 1.2, paint::alpha(Color32::from_gray(120), 1.0 - ct));
                 if ct > 0.0 {
-                    c.circle(x + 9.0, y + 5.0, 5.6 * ct.min(1.0), theme::GREEN);
-                    paint::check(c, x + 9.0, y + 5.0, 5.4, smoothstep(0.3, 1.0, ct), 1.3, Color32::BLACK);
+                    let fill = if item.cancelled { Color32::from_gray(96) } else { theme::GREEN };
+                    c.circle(x + 9.0, y + 5.0, 5.6 * ct.min(1.0), fill);
+                    if item.cancelled { paint::close(c, x + 9.0, y + 5.0, 2.4, Color32::BLACK); }
+                    else { paint::check(c, x + 9.0, y + 5.0, 5.4, smoothstep(0.3, 1.0, ct), 1.3, Color32::BLACK); }
                 }
                 // 标题（最多两行）
                 let text = c.fit(&item.text, 8.5, W::Regular, col_w - 18.0);
@@ -984,9 +986,10 @@ impl App {
                 if item.is_repeating() && row == 0 {
                     c.text(x + 6.0, y + 20.0, "↻", 7.5, W::Regular, accent, H::Left);
                 }
-                // 点击勾选
+                // 点击勾选；已取消的条目点击 = 恢复为待办
                 if c.hit(x + 2.0, y - 3.0, col_w - 7.0, 22.0, ("todo-week-item", idx, d)).clicked() {
-                    self.todos.items[idx].toggle(&day_str);
+                    if self.todos.items[idx].cancelled { self.todos.items[idx].cancelled = false; }
+                    else { self.todos.items[idx].toggle(&day_str); }
                     self.todos.save();
                 }
             }
@@ -1073,14 +1076,16 @@ impl App {
                 if h > 0.01 {
                     c.fill(202.0, y - 10.0, 169.0, 20.0, 7.0, Color32::from_white_alpha((12.0 * h) as u8));
                 }
-                let checked = item.done_for(&env.today);
+                let checked = item.done_for(&env.today) || item.cancelled;
                 let ct = ctx.animate_bool_with_time(egui::Id::new(("todo-check", item.text.as_str())), checked, 0.28);
                 let rc = if today_item { c.clone() } else { c.faded(0.45) };
                 if self.todo_choosing{paint::pencil(c,212.0,y,10.0,theme::BLUE);}else{
                     rc.ring(212.0, y, 5.2, 1.3, paint::alpha(Color32::from_gray(120), 1.0 - ct));
                     if ct > 0.0 {
-                        c.circle(212.0, y, 6.0 * anim::ease_out_cubic(ct.min(1.0) / 0.6).min(1.0), theme::GREEN);
-                        paint::check(c, 212.0, y, 6.0, smoothstep(0.3, 1.0, ct), 1.4, Color32::BLACK);
+                        let fill = if item.cancelled { Color32::from_gray(96) } else { theme::GREEN };
+                        c.circle(212.0, y, 6.0 * anim::ease_out_cubic(ct.min(1.0) / 0.6).min(1.0), fill);
+                        if item.cancelled { paint::close(c, 212.0, y, 2.6, Color32::BLACK); }
+                        else { paint::check(c, 212.0, y, 6.0, smoothstep(0.3, 1.0, ct), 1.4, Color32::BLACK); }
                     }
                 }
                 // 每周重复：文字右侧小标签（周一三五 / 工作日 / 每天）。
@@ -1114,6 +1119,8 @@ impl App {
                 r.context_menu(|ui|{
                     if ui.button("编辑与提醒…").clicked(){edit_this=true;ui.close_menu();}
                     if ui.button("取消提醒").clicked(){self.todos.items[i].due=None;self.todos.save();ui.close_menu();}
+                    let cancel_label=if item.cancelled {"恢复这条待办"}else{"取消这条待办"};
+                    if ui.button(cancel_label).clicked(){self.todos.items[i].cancelled=!item.cancelled;self.todos.save();ui.close_menu();}
                 });
                 if edit_this {self.open_task_dialog(i);}
                 if delete {
@@ -1121,15 +1128,21 @@ impl App {
                     if let Some(index)=self.editing.as_mut(){if i<*index{*index-=1;}}
                     self.todos.save();self.todo_first=self.todo_first.min(self.todos.items.len().saturating_sub(3));break;
                 }
-                if r.clicked() && !edit_this && !reminder_clicked && !today_item {
+                if r.clicked() && !edit_this && !reminder_clicked && !today_item && !item.cancelled {
                     self.say(format!("{}的待办，今天不用做", crate::model::repeat_label(item.repeat)));
                 } else if r.clicked() && !r.double_clicked() && !edit_this && !reminder_clicked {
-                    let now = self.todos.items[i].done_for(&env.today);
-                    self.todos.items[i].toggle(&env.today);
-                    self.todos.save();
-                    if !now {
-                        self.todo_pop.vel += 5.0;
-                        self.pet.react(crate::extras::PetState::Happy);
+                    if self.todos.items[i].cancelled {
+                        // 点已取消的条目 = 恢复为待办。
+                        self.todos.items[i].cancelled = false;
+                        self.todos.save();
+                    } else {
+                        let now = self.todos.items[i].done_for(&env.today);
+                        self.todos.items[i].toggle(&env.today);
+                        self.todos.save();
+                        if !now {
+                            self.todo_pop.vel += 5.0;
+                            self.pet.react(crate::extras::PetState::Happy);
+                        }
                     }
                 }
                 row += 1;
