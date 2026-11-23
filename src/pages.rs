@@ -952,43 +952,52 @@ impl App {
             let date = monday + ChronoDuration::days(d as i64);
             let x = x0 + d as f32 * col_w;
             let is_today = date == today;
-            // 列背景
-            c.fill(x, top, col_w - 3.0, col_h, 8.0,
-                if is_today { Color32::from_rgb(30, 48, 66) } else { Color32::from_rgb(26, 26, 29) });
-            if is_today { c.stroke(x, top, col_w - 3.0, col_h, 8.0, 1.0, paint::alpha(accent, 0.7)); }
+            // 列背景：今天略亮并带描边，其余用极浅的中性底，避免整列发黑压住条目
+            c.fill(x, top, col_w - 3.0, col_h, 9.0,
+                if is_today { Color32::from_rgb(30, 48, 66) } else { Color32::from_rgb(25, 25, 28) });
+            if is_today { c.stroke(x, top, col_w - 3.0, col_h, 9.0, 1.1, paint::alpha(accent, 0.75)); }
             // 星期 + 日期
-            c.centered_text(x + (col_w - 3.0) / 2.0, top + 16.0, week_names[d], size::SMALL, W::Semibold,
+            c.centered_text(x + (col_w - 3.0) / 2.0, top + 15.0, week_names[d], 9.0, W::Semibold,
                 if is_today { accent } else { muted }, H::Center);
-            let day_col = if is_today { theme::WHITE } else if date.month() != monday.month() { Color32::from_gray(110) } else { Color32::from_gray(219) };
-            c.centered_text(x + (col_w - 3.0) / 2.0, top + 32.0, &date.day().to_string(), 13.0, W::Semibold, day_col, H::Center);
+            let day_col = if is_today { theme::WHITE } else if date.month() != monday.month() { Color32::from_gray(110) } else { Color32::from_gray(222) };
+            c.centered_text(x + (col_w - 3.0) / 2.0, top + 31.0, &date.day().to_string(), 12.5, W::Semibold, day_col, H::Center);
+            // 头部与条目间的细分隔线
+            c.fill(x + 6.0, top + 40.0, col_w - 15.0, 1.0, 0.5,
+                if is_today { Color32::from_white_alpha(26) } else { Color32::from_white_alpha(14) });
 
-            // 当天待办
+            // 当天待办：最多三条，标题最多两行，行距 31；悬停高亮，点击勾选，右键取消/恢复
             let day_str = date.format("%Y-%m-%d").to_string();
-            for (row, &idx) in buckets[d].iter().enumerate().take(4) {
+            let row_w = col_w - 7.0;
+            for (row, &idx) in buckets[d].iter().enumerate().take(3) {
                 let item = self.todos.items[idx].clone();
-                let y = top + 48.0 + row as f32 * 26.0;
+                let y = top + 46.0 + row as f32 * 31.0;
                 let checked = item.done_for(&day_str) || item.cancelled;
                 let ct = ctx.animate_bool_with_time(
                     egui::Id::new(("todo-week-check", idx, day_str.as_str())), checked, 0.22);
+                let r = c.hit(x + 2.0, y - 3.0, row_w, 29.0, ("todo-week-item", idx, d))
+                    .on_hover_text(format!("{}\n点击勾选/恢复 · 右键：取消这条待办", item.text));
+                if r.hovered() {
+                    c.fill(x + 2.0, y - 3.0, row_w, 29.0, 6.0,
+                        if is_today { Color32::from_white_alpha(22) } else { Color32::from_white_alpha(16) });
+                }
                 // 勾选圈（已取消显示灰底 ✕）
-                c.ring(x + 9.0, y + 5.0, 4.6, 1.2, paint::alpha(Color32::from_gray(120), 1.0 - ct));
+                c.ring(x + 9.5, y + 3.5, 4.2, 1.2, paint::alpha(Color32::from_gray(125), 1.0 - ct));
                 if ct > 0.0 {
                     let fill = if item.cancelled { Color32::from_gray(96) } else { theme::GREEN };
-                    c.circle(x + 9.0, y + 5.0, 5.6 * ct.min(1.0), fill);
-                    if item.cancelled { paint::close(c, x + 9.0, y + 5.0, 2.4, Color32::BLACK); }
-                    else { paint::check(c, x + 9.0, y + 5.0, 5.4, smoothstep(0.3, 1.0, ct), 1.3, Color32::BLACK); }
+                    c.circle(x + 9.5, y + 3.5, 5.2 * ct.min(1.0), fill);
+                    if item.cancelled { paint::close(c, x + 9.5, y + 3.5, 2.2, Color32::BLACK); }
+                    else { paint::check(c, x + 9.5, y + 3.5, 5.0, smoothstep(0.3, 1.0, ct), 1.2, Color32::BLACK); }
                 }
-                // 标题（最多两行）
-                let text = c.fit(&item.text, 8.5, W::Regular, col_w - 18.0);
-                let tcol = mix(Color32::from_gray(220), Color32::from_gray(100), ct);
-                c.text(x + 17.0, y + 8.0, &text, 8.5, W::Regular, tcol, H::Left);
-                // 重复标记
-                if item.is_repeating() && row == 0 {
-                    c.text(x + 6.0, y + 20.0, "↻", 7.5, W::Regular, accent, H::Left);
+                // 标题：折行最多两行，行基线相距 10，不用省略号切断词语
+                let lines = c.wrap(&item.text, 8.0, W::Regular, col_w - 19.0, 2);
+                let tcol = mix(Color32::from_gray(219), Color32::from_gray(104), ct);
+                for (li, line) in lines.iter().enumerate() {
+                    c.text(x + 17.0, y + 7.0 + li as f32 * 10.0, line, 8.0, W::Regular, tcol, H::Left);
                 }
-                // 点击勾选；已取消的条目点击 = 恢复为待办；右键：取消/恢复、编辑与提醒、取消提醒
-                let r = c.hit(x + 2.0, y - 3.0, col_w - 7.0, 22.0, ("todo-week-item", idx, d))
-                    .on_hover_text("点击勾选/恢复 · 右键：取消这条待办");
+                // 重复标记：单行标题时补在左下角空白处，两行标题不画以免压字
+                if item.is_repeating() && lines.len() == 1 {
+                    c.text(x + 5.5, y + 20.0, "↻", 7.0, W::Regular, paint::alpha(accent, 0.85), H::Left);
+                }
                 let mut edit_this = false;
                 r.context_menu(|ui| {
                     if ui.button("编辑与提醒…").clicked() { edit_this = true; ui.close_menu(); }
@@ -1003,9 +1012,10 @@ impl App {
                 }
                 if edit_this { self.open_task_dialog(idx); }
             }
-            let more = buckets[d].len().saturating_sub(4);
+            let more = buckets[d].len().saturating_sub(3);
             if more > 0 {
-                c.text(x + 6.0, top + 48.0 + 4.0 * 26.0 + 6.0, &format!("+{more}"), 8.0, W::Regular, muted, H::Left);
+                c.centered_text(x + (col_w - 3.0) / 2.0, top + 46.0 + 3.0 * 31.0 + 4.0,
+                    &format!("+{more} 更多"), 7.5, W::Regular, muted, H::Center);
             }
         }
     }

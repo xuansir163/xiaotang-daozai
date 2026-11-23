@@ -154,7 +154,8 @@ impl<'a> Card<'a> {
         }
         if out.len() == max_lines && used < t.chars().count() {
             if let Some(last) = out.last_mut() {
-                *last = self.fit(last, size, w, max_w);
+                // 末尾补省略号：即使最后一行本身没超宽，也要让读者知道还有被截掉的内容。
+                *last = self.fit(&format!("{last}…"), size, w, max_w);
             }
         }
         out

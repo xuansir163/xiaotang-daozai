@@ -4327,6 +4327,28 @@ fn todo_edit_choice_gallery(){
 }
 
 #[test]
+#[ignore="按需导出周历页实际画面：DAOZAI_TODO_WEEK_PREVIEW_DIR=目录"]
+fn todo_week_page_gallery(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let dest=std::path::PathBuf::from(std::env::var_os("DAOZAI_TODO_WEEK_PREVIEW_DIR").expect("需指定预览目录"));std::fs::create_dir_all(&dest).unwrap();
+    let item=|text:&str,due:Option<&str>|crate::model::TodoItem{text:text.into(),due:due.map(str::to_owned),..Default::default()};
+    let mut h=H::new();h.app.settings.skin=crate::model::Skin::GlassDark;
+    h.app.todos.items=vec![
+        item("党员先锋岗值班",Some("2026-11-04 09:00")),
+        crate::model::TodoItem{cancelled:true,..item("寒招摆摊物料清点",Some("2026-11-04"))},
+        item("支部书架整理与登记",Some("2026-11-05")),
+        item("交实验报告",Some("2026-11-06")),
+        crate::model::TodoItem{repeat:crate::model::REPEAT_WORKDAYS,..item("每日站会",Some("2026-11-05 09:30"))},
+        item("洗床单",Some("2026-11-07")),item("买洗衣液",Some("2026-11-07")),item("取快递",Some("2026-11-07")),item("打疫苗",Some("2026-11-07")),
+        item("周报提交",Some("2026-11-03")),
+    ];
+    h.app.todos.items[9].done_on=Some("2026-11-03".into());
+    h.app.todo_week_view=true;h.app.show_page(4);
+    let mut raster=feature_raster();
+    shoot_feature(&mut h,&mut raster,&dest,"todo-week",90,Some(H::local(175.0,70.0)),"2026-11-04");
+}
+
+#[test]
 fn task_editor_saves_and_cancels_inside_island(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
     h.app.todos.items.push(crate::model::TodoItem{text:"准备会议".into(),done_on:None,due:None,reminded:false,..Default::default()});h.app.go(4,1.0);h.hover(H::local(300.0,60.0),0.8);h.app.open_task_dialog(0);

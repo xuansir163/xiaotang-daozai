@@ -60,13 +60,25 @@ pub struct Config {pub enabled:bool, pub compact:bool, pub selected:String, pub 
 impl Default for Config {fn default()->Self {Self{enabled:true,compact:true,selected:String::new(),accounts:vec![],colors:HashMap::new()}}}
 impl Config {
     pub fn load()->Self {
-        let path=crate::model::config_dir().join("ai-quota.json");
+        let dir=crate::model::config_dir();
+        let path=dir.join("ai-quota.json");
         let Ok(raw)=fs::read(&path) else {return Self::default();};
-        serde_json::from_slice(&raw).ok().map(|v|Self::from_json(&v)).unwrap_or_default()
+        match serde_json::from_slice::<Value>(&raw) {
+            Ok(v)=>{
+                let config=Self::from_json(&v);
+                // 文件本身能读、但账号一条都没解析出来时先留原文备份，
+                // 防止紧接着的一次保存把已登录账号永久抹掉。
+                if config.accounts.is_empty() && v["accounts"].as_array().is_some_and(|a|!a.is_empty()){
+                    let _=fs::write(dir.join("ai-quota.json.recovered"),&raw);
+                }
+                config
+            }
+            Err(_)=>{let _=fs::write(dir.join("ai-quota.json.corrupt"),&raw);Self::default()}
+        }
     }
     fn from_json(v:&Value)->Self {
         let accounts=v["accounts"].as_array().into_iter().flatten().filter_map(|a|Some(Account{
-            id:a["id"].as_str()?.into(),provider:Provider::parse(a["provider"].as_str()?)?,alias:a["alias"].as_str()?.into(),source:PathBuf::from(a["source"].as_str()?),slot:a["slot"].as_str().map(str::to_owned),enabled:a["enabled"].as_bool().unwrap_or(true),pinned:a["pinned"].as_bool().unwrap_or(false)
+            id:a["id"].as_str()?.into(),provider:Provider::parse(a["provider"].as_str()?)?,alias:a["alias"].as_str().unwrap_or("").into(),source:PathBuf::from(a["source"].as_str().unwrap_or("")),slot:a["slot"].as_str().map(str::to_owned),enabled:a["enabled"].as_bool().unwrap_or(true),pinned:a["pinned"].as_bool().unwrap_or(false)
         })).collect();
         let colors=v["colors"].as_object().into_iter().flatten().filter_map(|(id,value)|{let color=Accent::parse(value.as_str()?);(color!=Accent::Brand).then(||(id.clone(),color))}).collect();
         Self{enabled:v["enabled"].as_bool().unwrap_or(true),compact:v["compact"].as_bool().unwrap_or(true),selected:v["selected"].as_str().unwrap_or_default().into(),accounts,colors}
@@ -692,5 +704,9 @@ fn fetch_subscription_at(agent:&ureq::Agent,account:&Account,url:&str)->Result<S
         assert!(parse(Provider::Kimi,&json!({})).unwrap_err().contains("已登录"));
     }
     #[test] fn claude_null_window_and_kimi_string_numbers(){let c=parse(Provider::Claude,&json!({"five_hour":null,"seven_day":{"utilization":60,"resets_at":"2030-01-01T12:00:00Z"}})).unwrap();assert_eq!(c.rings().len(),1);assert!(c.windows[0].reset.is_some());let k=parse(Provider::Kimi,&json!({"usage":{"limit":"100","remaining":"70"},"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{"limit":"20","used":"5"}}]})).unwrap();assert_eq!(k.rings().len(),2);assert_eq!(k.rings()[0].remaining,75.0);}
+    #[test] fn accounts_survive_missing_or_null_source(){let v=json!({"accounts":[
+        {"id":"WorkBuddy-abc","provider":"WorkBuddy","alias":"W","slot":"abc","enabled":true,"pinned":true},
+        {"id":"Gemini-def","provider":"Gemini","alias":"G","source":null,"slot":"def"}
+    ]});let c=Config::from_json(&v);assert_eq!(c.accounts.len(),2,"缺少或为 null 的 source 不能把已登录账号丢掉");assert_eq!(c.accounts[0].source,PathBuf::new());assert_eq!(c.accounts[1].source,PathBuf::new());}
     #[test] fn multi_account_config_keeps_sources_and_selection_separate(){let mut c=Config::default();for n in 1..=2{c.accounts.push(Account{id:n.to_string(),provider:Provider::Codex,alias:format!("账号 {n}"),source:PathBuf::from(format!("profile-{n}/auth.json")),slot:None,enabled:true,pinned:true});}c.selected="2".into();let raw=c.json();assert_eq!(Config::from_json(&raw),c);assert_eq!(c.selected_index(),Some(1));assert_eq!(c.pinned_indices(),vec![0,1]);assert!(!raw.to_string().contains("access_token"));}
 }

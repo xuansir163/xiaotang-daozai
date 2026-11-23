@@ -21,6 +21,14 @@ pub fn config_dir() -> PathBuf {
     if let Ok(root) = std::env::var("DAOZAI_DATA_DIR") {
         return PathBuf::from(root);
     }
+    if cfg!(test) {
+        // 单元测试进程绝不能落到真实用户数据目录：并行测试共享环境变量，
+        // 只要有测试没设 DAOZAI_DATA_DIR，就会把真实 ai-quota.json / todo.txt 覆盖成默认值。
+        let dir = std::env::temp_dir()
+            .join(format!("daozai-test-data-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        return dir;
+    }
     env_dir("APPDATA").join("Daozai")
 }
 
