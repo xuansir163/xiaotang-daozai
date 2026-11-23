@@ -584,12 +584,15 @@ impl TodoItem {
 
     /// `now` 为 `YYYY-MM-DD HH:MM`。一次性待办按完整时间提醒一次；
     /// 重复待办在每个选中的日子到点提醒一次。
+    /// 只有日期、没有具体时刻的「全天待办」（如 Notion 镜像）没有到点概念，一律不提醒。
     pub fn reminder_due(&self, now: &str) -> bool {
         let Some(due) = self.due.as_deref() else { return false; };
+        // `YYYY-MM-DD` 只有 10 位；字符串比较 `due <= now` 会恒成立，导致全天待办整天反复弹窗。
+        let Some(at) = due.get(11..16) else { return false; };
         let today = now.get(..10).unwrap_or("");
         if self.done_for(today) { return false; }
         if !self.is_repeating() { return !self.reminded && due <= now; }
-        let (Some(at), Some(clock)) = (due.get(11..16), now.get(11..16)) else { return false; };
+        let Some(clock) = now.get(11..16) else { return false; };
         self.scheduled_on(today) && self.reminded_on.as_deref() != Some(today) && at <= clock
     }
 
@@ -597,10 +600,11 @@ impl TodoItem {
         if self.is_repeating() { self.reminded_on = now.get(..10).map(str::to_string); } else { self.reminded = true; }
     }
 
-    /// 悬停提示里的提醒说明。
+    /// 悬停提示里的提醒说明；全天待办没有提醒时间，不显示「提醒：…」。
     pub fn reminder_text(&self) -> Option<String> {
         let due = self.due.as_deref()?;
-        Some(if self.is_repeating() { format!("{} {}", repeat_label(self.repeat), due.get(11..16).unwrap_or(due)) } else { due.to_string() })
+        let at = due.get(11..16)?;
+        Some(if self.is_repeating() { format!("{} {}", repeat_label(self.repeat), at) } else { due.to_string() })
     }
 }
 
@@ -963,6 +967,28 @@ mod tests {
         assert_eq!(repeat_label(REPEAT_WORKDAYS), "工作日");
         assert_eq!(repeat_label(0b101_0101), "每周一、三、五、日");
         assert_eq!(repeat_tag(0b001_0101), "周一三五");
+    }
+
+    #[test]
+    fn all_day_todos_never_fire_time_reminders() {
+        let mut all_day = TodoItem::new("党员先锋社值班");
+        all_day.due = Some("2026-11-23".into());
+        assert!(!all_day.reminder_due("2026-11-23 00:01"), "全天待办当天凌晨不提醒");
+        assert!(!all_day.reminder_due("2026-11-23 12:38"), "全天待办当天中午不提醒");
+        assert!(!all_day.reminder_due("2026-11-24 09:00"), "过期后也不提醒");
+        assert_eq!(all_day.reminder_text(), None, "全天待办不显示提醒时间");
+        // todo.txt 里的真实镜像行：即使 reminded=0（同步脚本重写过）也不该弹。
+        let list = TodoList::parse("o|-|@due:2026-11-23|0|寒招摆摊\n");
+        assert_eq!(list.items.len(), 1);
+        assert!(!list.items[0].reminder_due("2026-11-23 12:38"));
+        // 带具体时刻的待办仍按原逻辑提醒一次。
+        let mut timed = TodoItem::new("开会");
+        timed.due = Some("2026-11-23 16:00".into());
+        assert!(!timed.reminder_due("2026-11-23 15:59"));
+        assert!(timed.reminder_due("2026-11-23 16:00"));
+        timed.mark_reminded("2026-11-23 16:00");
+        assert!(!timed.reminder_due("2026-11-23 16:01"));
+        assert_eq!(timed.reminder_text().as_deref(), Some("2026-11-23 16:00"));
     }
 
     #[test]

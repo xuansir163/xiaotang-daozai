@@ -29,6 +29,22 @@ fn find_rc() -> Option<PathBuf> {
     found.pop()
 }
 
+/// 没装 Windows SDK（找不到 rc.exe）时退回 MinGW 的 windres：
+/// GNU 工具链本来就用它把 .rc 编成 COFF 资源对象，直接交给链接器即可。
+fn find_windres() -> Option<PathBuf> {
+    if let Some(paths) = env::var_os("PATH") {
+        for dir in env::split_paths(&paths) {
+            let exe = dir.join("windres.exe");
+            if exe.exists() { return Some(exe); }
+        }
+    }
+    for p in [r"D:\tools\mingw64\bin\windres.exe", r"C:\Program Files (x86)\Dev-Cpp\MinGW64\bin\windres.exe"] {
+        let exe = PathBuf::from(p);
+        if exe.exists() { return Some(exe); }
+    }
+    None
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=app.rc");
     println!("cargo:rerun-if-changed=assets/daozai.ico");
@@ -36,19 +52,34 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("daozai.res");
-    let Some(rc) = find_rc() else {
-        println!("cargo:warning=rc.exe 未找到，跳过图标资源");
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    if let Some(rc) = find_rc() {
+        let out = out_dir.join("daozai.res");
+        let status = Command::new(&rc)
+            .arg("/nologo")
+            .arg("/fo")
+            .arg(&out)
+            .arg("app.rc")
+            .status();
+        if !status.map(|s| s.success()).unwrap_or(false) {
+            println!("cargo:warning=rc.exe 编译 app.rc 失败");
+            return;
+        }
+        println!("cargo:rustc-link-arg={}", out.display());
+        return;
+    }
+    let Some(windres) = find_windres() else {
+        println!("cargo:warning=rc.exe / windres.exe 都未找到，跳过图标资源");
         return;
     };
-    let status = Command::new(&rc)
-        .arg("/nologo")
-        .arg("/fo")
-        .arg(&out)
-        .arg("app.rc")
+    let out = out_dir.join("daozai_icon.o");
+    let status = Command::new(&windres)
+        .arg("-i").arg("app.rc")
+        .arg("-o").arg(&out)
+        .arg("-O").arg("coff")
         .status();
     if !status.map(|s| s.success()).unwrap_or(false) {
-        println!("cargo:warning=rc.exe 编译 app.rc 失败");
+        println!("cargo:warning=windres 编译 app.rc 失败");
         return;
     }
     println!("cargo:rustc-link-arg={}", out.display());
