@@ -11844,6 +11844,7 @@ fn fullscreen_hidden_message_banner_buttons_are_clickable(){
     h.frame(vec![]);
     assert!(h.fullscreen_notice.is_none(),"横幅收起后窗口回到完全隐藏");
 }
+#[test]
 fn performance_custom_selection_controls_both_docks_and_persists() {
     use crate::performance::{BarStyle, Metric};
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
