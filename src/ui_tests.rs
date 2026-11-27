@@ -1179,6 +1179,7 @@ struct H {
     file_drop_zone:Option<Rect>,
     hovered_files:Vec<egui::HoveredFile>,
     dropped_files:Vec<egui::DroppedFile>,
+    fullscreen_notice:Option<Rect>,
 }
 
 impl H {
@@ -1187,7 +1188,7 @@ impl H {
         std::env::set_var("DAOZAI_DATA_DIR", &dir);
         let ctx = egui::Context::default();
         let app = App::new(&ctx, Options { fetch_lyrics: false, pet_idle: 1e9 });
-        Self { ctx, app, t: 0.0, cursor: None,cmds:vec![],region:Rect::NOTHING,hit:Rect::NOTHING,animating:false,interactive_transition:false,shapes:Vec::new(), bt:Vec::new(),media:Default::default(),power:(None,false),network:None,system_idle:None,screen_locked:false,fullscreen:false,browser_at_top:None,file_drop_zone:None,hovered_files:vec![],dropped_files:vec![] }
+        Self { ctx, app, t: 0.0, cursor: None,cmds:vec![],region:Rect::NOTHING,hit:Rect::NOTHING,animating:false,interactive_transition:false,shapes:Vec::new(), bt:Vec::new(),media:Default::default(),power:(None,false),network:None,system_idle:None,screen_locked:false,fullscreen:false,browser_at_top:None,file_drop_zone:None,hovered_files:vec![],dropped_files:vec![],fullscreen_notice:None }
     }
     fn frame(&mut self, events: Vec<egui::Event>) {
         self.t += 1.0 / 60.0;
@@ -1224,12 +1225,13 @@ impl H {
         let hit=&mut self.hit;
         let animating=&mut self.animating;
         let interactive_transition=&mut self.interactive_transition;
+        let fullscreen_notice=&mut self.fullscreen_notice;
         let app = &mut self.app;
         let file_drop_zone=&mut self.file_drop_zone;
         let output = self.ctx.run(raw, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
                 let win = Rect::from_min_size(ui.max_rect().min,Vec2::new(WIN_W,WIN_H));
-                let frame=app.frame(ui, win, &env);*region=frame.region;*hit=frame.hit;*animating=frame.animating;*interactive_transition=frame.interactive_transition;*file_drop_zone=frame.file_drop_zone;cmds.extend(frame.cmds);
+                let frame=app.frame(ui, win, &env);*region=frame.region;*hit=frame.hit;*animating=frame.animating;*interactive_transition=frame.interactive_transition;*file_drop_zone=frame.file_drop_zone;*fullscreen_notice=frame.fullscreen_notice;cmds.extend(frame.cmds);
             });
         });
         self.shapes=output.shapes;
@@ -4186,7 +4188,7 @@ fn lunch_break_silences_water_and_sit_reminders(){
     h.frame(vec![]);assert!(h.app.notice.is_none(),"午休中不应弹喝水或久坐提醒");
     h.app.settings.lunch_rest=false;h.frame(vec![]);
     assert!(h.app.notice.is_some(),"关闭午休后应恢复提醒");
-    h.app.notice=None;h.app.alerts.clear();h.app.water.remind=false;h.app.confirm_health_reminder(crate::extras::HealthReminder::Sit);h.app.sit_start=h.t-2.0*3600.0;
+    h.app.notice=None;h.app.alerts.clear();h.app.water.remind=false;h.app.reset_sit_timer();h.app.sit_start=h.t-2.0*3600.0;
     h.app.settings.lunch_rest=true;h.app.settings.lunch_start=10*60;h.app.settings.lunch_end=13*60;
     h.frame(vec![]);assert!(h.app.notice.as_ref().is_some_and(|a|a.title==SIT_TITLE),"午休以外照常提醒");
 }
@@ -4200,7 +4202,7 @@ fn health_time_subpage_edits_lunch_and_backs_out_one_level(){
     h.hover(H::local(300.0,60.0),0.3);h.click(H::local(20.0,18.0));assert!(!h.app.health_time);assert_eq!(h.app.subpage,Some(2),"返回先回到健康提醒设置");
 }
 #[test]
-fn sit_reminder_waits_for_confirmation_before_restarting(){
+fn sit_reminder_waits_for_coming_back_before_restarting(){
     use crate::app::SIT_TITLE;
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     h.system_idle=Some(0.0);h.frame(vec![]);h.app.water.remind=false;
@@ -4211,10 +4213,287 @@ fn sit_reminder_waits_for_confirmation_before_restarting(){
     let count=h.app.history.len();
     h.screen_locked=true;h.system_idle=Some(40.0*60.0);h.t+=500.0*60.0;h.frame(vec![]);
     assert!(h.app.notice.is_none());assert_eq!(h.app.history.len(),count,"锁屏和长时间未处理都只保留一次提醒");
-    h.app.confirm_health_reminder(crate::extras::HealthReminder::Sit);assert_eq!(h.app.sat_minutes(),0);
-    h.screen_locked=false;h.system_idle=Some(0.0);h.t+=59.0*60.0;h.frame(vec![]);assert!(h.app.notice.is_none());
+    // 确认提醒只表示「我看到了 / 准备起身」，不能默认开始下一轮久坐。
+    let before=h.app.sit_start;
+    h.app.confirm_health_reminder(crate::extras::HealthReminder::Sit);
+    assert!(h.app.sit_away,"确认后进入等待回来");
+    assert_eq!(h.app.sit_start,before,"确认提醒不能重置计时起点");
+    assert!(h.app.sat_minutes()>=60,"离座期间已坐时间冻结但不清零");
+    h.screen_locked=false;h.system_idle=Some(0.0);h.t+=2.0*3600.0;h.frame(vec![]);
+    assert!(h.app.notice.is_none(),"离座期间不再重复提醒");
+    // 点「我回来了」才从这一刻重新开始。
+    h.app.sit_back();
+    assert!(!h.app.sit_away);assert_eq!(h.app.sat_minutes(),0);
+    h.t+=59.0*60.0;h.frame(vec![]);assert!(h.app.notice.is_none());
     h.t+=61.0;h.frame(vec![]);assert!(h.app.notice.as_ref().is_some_and(|a|a.title==SIT_TITLE));
 }
+#[test]
+fn can_leave_the_desk_before_the_sit_reminder_is_due(){
+    use crate::extras::HealthReminder;
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
+    h.system_idle=Some(0.0);h.frame(vec![]);h.app.water.remind=false;
+    h.app.settings.sit_remind=true;h.app.settings.lunch_rest=false;
+    h.app.settings.water_start=0;h.app.settings.water_end=0;
+    h.app.reset_sit_timer();h.app.sit_start=h.t-10.0*60.0;
+    h.frame(vec![]);
+    assert!(h.app.notice.is_none(),"才坐 10 分钟，远没到提醒时间");
+    assert!(!h.app.health_pending[HealthReminder::Sit as usize]);
+    // 健康页「久坐」模式：倒计时中主按钮就是「离座」，不用等提醒。
+    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.app.go(2,1.0);h.hover(H::local(300.0,60.0),0.8);
+    h.click(H::local(124.0,22.0));assert!(h.app.sit_mode);
+    for _ in 0..40{h.frame(vec![]);}
+    h.hover(H::local(300.0,90.0),0.8);
+    assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="离座")),"倒计时中也显示「离座」按钮");
+    let start=h.app.sit_start;
+    h.click(H::local(70.0,110.0));
+    assert!(h.app.sit_away,"没到提醒时间也能主动离座");
+    assert_eq!(h.app.sit_start,start,"主动离座不重置计时起点");
+    assert!(!h.app.health_pending[HealthReminder::Sit as usize]);
+    assert_eq!(h.app.water.drunk_ml,0,"离座不会误记喝水");
+    // 离座期间计时冻结、不再提醒；角标常驻作为「我回来了」入口。
+    let sat=h.app.sat_minutes();
+    h.t+=2.0*3600.0;h.frame(vec![]);
+    assert_eq!(h.app.sat_minutes(),sat,"离座期间已坐时间冻结");
+    assert!(h.app.notice.is_none());
+    assert!(h.app.health_badges().contains(&HealthReminder::Sit));
+    // 托盘 / 统一入口再点一次就是「我回来了」，从这一刻重新计满一轮。
+    h.app.toggle_sit_away();
+    assert!(!h.app.sit_away);assert_eq!(h.app.sat_minutes(),0);
+    assert!((h.app.sit_due()-h.t-3600.0).abs()<0.1,"从回来这一刻重新计满一轮");
+    // 坐着时同一入口也能提前离座。
+    h.app.toggle_sit_away();
+    assert!(h.app.sit_away,"托盘入口也能提前离座");
+    assert!(h.app.sit_away_now());
+}
+#[test]
+fn health_history_rows_are_newest_first_and_merge_one_sit_segment(){
+    let mut hh=crate::model::HealthHistory::default();
+    for (d,ml,m) in [("2026-11-21",250,30),("2026-11-22",500,45),("2026-11-23",750,60)] {
+        hh.record_drink(d,"10:00",ml);
+        hh.record_sitting(d,"09:00","10:00",m);
+    }
+    let rows=hh.rows(10);
+    assert_eq!(rows.len(),3);
+    assert_eq!(rows[0],("2026-11-23".to_string(),750,60),"按天汇总最近在前");
+    assert_eq!(rows[2].0,"2026-11-21");
+    // 同一次坐下逐分钟结算，应合并成一段而不是几十段。
+    hh.record_sitting("2026-11-23","09:00","10:01",1);
+    assert_eq!(hh.day("2026-11-23").sits.len(),1);
+    assert_eq!(hh.day("2026-11-23").sit_minutes(),61);
+    // 离座回来后坐下时刻变了，另起一段。
+    hh.record_sitting("2026-11-23","11:05","11:10",5);
+    assert_eq!(hh.day("2026-11-23").sits.len(),2);
+    hh.prune(2);
+    assert_eq!(hh.days.len(),2);
+    assert!(!hh.days.contains_key("2026-11-21"),"只保留最近 2 天");
+}
+
+#[test]
+fn health_history_records_each_drink_and_each_sitting_period(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();h.system_idle=Some(0.0);h.frame(vec![]);
+    h.app.water.remind=false;h.app.settings.sit_remind=true;
+    h.app.health_history=crate::model::HealthHistory::default();
+    let day=h.app.today.clone();
+    // 两次喝水：时间点和容量都要留在当天记录里。
+    h.app.clock_hm="09:15".into();h.app.drink_water();
+    h.app.clock_hm="10:20".into();h.app.drink_water();
+    let d=h.app.health_history.day(&day);
+    assert_eq!(d.water_ml(),500);
+    assert_eq!(d.drinks,vec![("09:15".to_string(),250),("10:20".to_string(),250)]);
+    // 撤销最近一次，历史也要同步。
+    h.app.health_history.undo_last_drink(&day,250);
+    assert_eq!(h.app.health_history.day(&day).water_ml(),250);
+    // 坐着的分钟自动滚进历史。
+    h.t+=61.0;h.frame(vec![]);
+    h.t+=61.0;h.frame(vec![]);
+    let mins=h.app.health_history.day(&day).sit_minutes();
+    assert!(mins>=1,"坐着的时间要记进历史: {mins}");
+    assert_eq!(h.app.health_history.day(&day).sits.len(),1,"同一轮合并为一段");
+    // 离座期间不计时。
+    h.app.toggle_sit_away();
+    let before=h.app.health_history.day(&day).sit_minutes();
+    h.t+=10.0*60.0;h.frame(vec![]);
+    assert_eq!(h.app.health_history.day(&day).sit_minutes(),before,"离座期间不累计久坐");
+    // 回来后另起一段，记录「什么时候坐下的」。
+    h.app.clock_hm="11:05".into();
+    h.app.toggle_sit_away();
+    h.t+=61.0;h.frame(vec![]);
+    let d=h.app.health_history.day(&day);
+    assert!(d.sits.len()>=2,"回来后应另起一段: {:?}",d.sits);
+    assert_eq!(d.sits.last().unwrap().0,"11:05");
+    let rows=h.app.health_history.rows(10);
+    assert_eq!(rows.len(),1);
+    assert_eq!(rows[0].1,250,"按天汇总里的喝水量");
+    assert!(rows[0].2>=2,"按天汇总里的久坐分钟");
+}
+
+#[test]
+fn health_data_has_its_own_settings_tab_and_renders(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    assert_eq!(crate::extras::settings_tab_group_for_tests(crate::extras::SETTINGS_TAB_HEALTH),"健康数据");
+    let mut h=H::new();h.system_idle=Some(0.0);h.frame(vec![]);
+    let day=h.app.today.clone();
+    h.app.health_history.record_drink(&day,"09:15",250);
+    h.app.health_history.record_sitting(&day,"09:00","09:45",45);
+    h.app.open_settings();h.ctx.set_embed_viewports(true);
+    h.app.settings_tab=crate::extras::SETTINGS_TAB_HEALTH;
+    for _ in 0..3 {let _=h.ctx.run(egui::RawInput::default(),|ctx|h.app.settings_ui(ctx,false));}
+    assert_eq!(h.app.settings_tab,crate::extras::SETTINGS_TAB_HEALTH,"渲染健康数据页不应自行跳转");
+    assert_eq!(h.app.health_history.day(&day).water_ml(),250);
+}
+
+#[test]
+fn health_calendar_date_math_crosses_months_years_and_leap_days(){
+    use crate::extras::{health_month_key,health_shift_day,health_shift_month};
+    assert_eq!(health_shift_day("2026-11-01",-1),"2026-10-31");
+    assert_eq!(health_shift_day("2026-12-31",1),"2027-01-01");
+    assert_eq!(health_shift_day("2024-02-28",1),"2024-02-29","闰年 2 月 29 天");
+    assert_eq!(health_shift_day("2026-03-01",-1),"2026-02-28","平年 2 月 28 天");
+    assert_eq!(health_month_key("2026-11-24"),"2026-11");
+    assert_eq!(health_shift_month("2026-01",-1),"2025-12");
+    assert_eq!(health_shift_month("2026-12",1),"2027-01");
+}
+
+/// 选日期不该只能 ‹ › 一天天来回换：点开月历后可以一次跳到当月任意一天。
+#[test]
+fn health_calendar_jumps_to_any_date_in_one_click(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();h.system_idle=Some(0.0);h.frame(vec![]);
+    let today=h.app.today.clone();
+    let month=crate::extras::health_month_key(&today);
+    h.app.health_history=crate::model::HealthHistory::default();
+    h.app.health_history.record_drink(&format!("{month}-03"),"09:15",250);
+    h.app.health_history_day=today.clone();
+    h.app.health_cal_open=false;
+    h.app.health_cal_month=month.clone();
+    // 直接渲染健康数据页，绕开设置窗口的独立 viewport，方便注入点击事件。
+    let render=|h:&mut H,events:Vec<egui::Event>|{
+        let out=h.ctx.run(egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(560.0,900.0))),events,..Default::default()},|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|h.app.health_history_ui(ui));
+        });
+        h.shapes=out.shapes;
+    };
+    let click=|h:&mut H,label:&str,render:&dyn Fn(&mut H,Vec<egui::Event>)|{
+        let p=h.shapes.iter().find_map(|s|match &s.shape{
+            egui::Shape::Text(t) if t.galley.text()==label && t.opacity_factor>0.9 && s.clip_rect.contains(t.visual_bounding_rect().center())=>Some(t.visual_bounding_rect().center()),
+            _=>None,
+        }).unwrap_or_else(||panic!("未找到可点击文字：{label}"));
+        for pressed in [true,false] {
+            render(h,vec![egui::Event::PointerMoved(p),egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]);
+        }
+        render(h,vec![]);
+    };
+    render(&mut h,vec![]);render(&mut h,vec![]);
+    click(&mut h,"选日期",&render);
+    assert!(h.app.health_cal_open,"点「选日期」应展开月历");
+    let texts=h.shapes.iter().filter_map(|s|if let egui::Shape::Text(t)=&s.shape{Some(t.galley.text())}else{None}).collect::<Vec<_>>();
+    assert!(texts.contains(&"上月") && texts.contains(&"本月"),"月历要能翻月");
+    assert!(texts.contains(&"3·"),"有记录的日子要带圆点标记");
+    click(&mut h,"上月",&render);
+    assert_eq!(h.app.health_cal_month,crate::extras::health_shift_month(&month,-1));
+    click(&mut h,"本月",&render);
+    assert_eq!(h.app.health_cal_month,month);
+    // 直接点 5 号：不用连点几十次 ‹ 就能跳到任意一天。
+    click(&mut h,"5",&render);
+    assert_eq!(h.app.health_history_day,format!("{month}-05"),"月历点一天应直接跳过去");
+    assert!(!h.app.health_cal_open,"选完日期自动收起日历");
+    // 逐天翻仍然可用：‹ 从 5 号回到 4 号。
+    click(&mut h,"‹",&render);
+    assert_eq!(h.app.health_history_day,format!("{month}-04"));
+}
+
+#[test]
+fn sit_ball_floats_at_the_edge_on_every_page(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();h.system_idle=Some(0.0);h.frame(vec![]);h.app.water.remind=false;
+    for page in 0..9 {h.app.set_page_visible(page,true);}
+    h.app.settings.sit_remind=true;
+    h.app.settings.sit_ball_side=0;h.app.settings.sit_ball_pos=0.85;
+    let top_strip=|h:&H|h.shapes.iter().any(|s|match &s.shape{
+        egui::Shape::Text(t) if t.galley.text()=="离座" => {
+            let r=t.visual_bounding_rect();
+            r.min.x>H::local(218.0,0.0).x && r.max.x<H::local(300.0,0.0).x
+                && r.min.y>2.0 && r.max.y<30.0
+        },
+        _=>false,
+    });
+    for page in 0..9 {
+        h.app.reset_sit_timer();
+        h.app.show_page(page);
+        let (bx,by)=h.app.sit_ball_center();
+        let at=H::local(bx,by);
+        let hh=h.app.expanded_height();
+        assert!(h.app.sit_ball_visible(),"第 {page} 页应显示悬浮球");
+        assert!(bx>PW-40.0 || by>hh-40.0,"第 {page} 页悬浮球必须贴右边或下边: ({bx},{by})");
+        // 旧版顶部长条占位已彻底移除，不再压住标题行。
+        h.hover(at,1.0);
+        assert!(!top_strip(&h),"第 {page} 页顶部标题行不应再有长条按钮");
+        assert_eq!(h.app.page(),page,"应停在第 {page} 页");
+        h.click(at);
+        assert!(h.app.sit_away,"第 {page} 页点悬浮球应能提前离座");
+        assert_eq!(h.app.page(),page,"点悬浮球不应翻页");
+        assert!(!h.app.settings_open,"点悬浮球不应打开设置");
+        assert_eq!(h.app.water.drunk_ml,0,"不应误记喝水");
+        h.hover(at,0.6);
+        h.click(at);
+        assert!(!h.app.sit_away,"第 {page} 页再点一次应回来");
+        assert_eq!(h.app.sat_minutes(),0,"回来后才重新计时");
+    }
+}
+
+#[test]
+fn sit_ball_hides_when_sit_reminder_is_off(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();h.system_idle=Some(0.0);h.frame(vec![]);
+    h.app.water.remind=false;h.app.settings.sit_remind=false;h.app.reset_sit_timer();
+    assert!(!h.app.sit_ball_visible());
+    let (bx,by)=h.app.sit_ball_center();
+    let at=H::local(bx,by);
+    h.app.show_page(4);h.hover(at,1.0);
+    h.click(at);
+    assert!(!h.app.sit_away,"关闭后点悬浮球位置不应离座");
+}
+
+#[test]
+fn sit_ball_can_be_dragged_between_right_and_bottom_edges(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();h.system_idle=Some(0.0);h.frame(vec![]);h.app.water.remind=false;
+    h.app.settings.sit_remind=true;h.app.reset_sit_timer();
+    h.app.settings.sit_ball_side=0;h.app.settings.sit_ball_pos=0.85;
+    h.app.show_page(4);
+    // 等岛体展开动画稳定，clip 到完整面板后拖动命中区才完整。
+    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
+    for _ in 0..90 {h.frame(vec![]);}
+    let hh=h.app.expanded_height();
+    let drag=|h:&mut H,from:Pos2,to:Pos2|{
+        h.cursor=Some(from);h.frame(vec![egui::Event::PointerMoved(from)]);
+        h.frame(vec![egui::Event::PointerButton{pos:from,button:egui::PointerButton::Primary,pressed:true,modifiers:Default::default()}]);
+        for i in 1..=10 {
+            let p=from.lerp(to,i as f32/10.0);
+            h.cursor=Some(p);h.frame(vec![egui::Event::PointerMoved(p)]);
+        }
+        h.frame(vec![egui::Event::PointerButton{pos:to,button:egui::PointerButton::Primary,pressed:false,modifiers:Default::default()}]);
+        h.frame(vec![]);
+    };
+    // 拖到下边：松手吸附为「下边」，位置被记住。
+    let (bx,by)=h.app.sit_ball_center();
+    drag(&mut h,H::local(bx,by),H::local(330.0,hh-14.0));
+    assert_eq!(h.app.settings.sit_ball_side,1,"靠近下边松手应吸附到下边");
+    assert!((h.app.sit_ball_center().1-(hh-20.0)).abs()<0.1,"下边停靠时 y 固定贴底");
+    assert!(!h.app.sit_away,"拖动不能被当成点击");
+    assert!(h.app.sit_ball_drag.is_none(),"松手后应清除临时拖动位置");
+    // 从下边拖回右边：同样吸附并记住。
+    let (bx,by)=h.app.sit_ball_center();
+    drag(&mut h,H::local(bx,by),H::local(PW-16.0,hh*0.35));
+    assert_eq!(h.app.settings.sit_ball_side,0,"靠近右边松手应吸附到右边");
+    assert!((h.app.sit_ball_center().0-(PW-20.0)).abs()<0.1,"右边停靠时 x 固定贴右");
+    assert!(!h.app.sit_away,"来回拖动都不应误触发离座");
+    assert_eq!(crate::model::Settings::load().sit_ball_side,0,"停靠位置应写入设置");
+    // 恢复默认，避免测试污染本机设置。
+    h.app.settings.sit_ball_side=0;h.app.settings.sit_ball_pos=0.85;h.app.settings.save();
+}
+
 #[test]
 fn sit_reminder_waits_for_focus_and_stops_with_module_or_switch(){
     use crate::app::{Phase,SIT_TITLE,WATER_PAGE};
@@ -4227,18 +4506,33 @@ fn sit_reminder_waits_for_focus_and_stops_with_module_or_switch(){
     h.app.settings.sit_remind=true;h.app.set_page_visible(WATER_PAGE,false);h.t+=2.0*3600.0;h.frame(vec![]);assert!(h.app.notice.is_none(),"模块关闭即不再提醒");
 }
 #[test]
-fn sit_notice_and_page_buttons_reset_the_timer(){
+fn sit_notice_and_page_buttons_only_restart_when_back_at_desk(){
     use crate::app::SIT_TITLE;
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.system_idle=Some(0.0);h.frame(vec![]);
+    h.app.water.remind=false;
+    // 通知「知道了」：只确认、进入等待回来，不开始下一轮。
     h.app.sit_start=h.t-70.0*60.0;h.app.alert(SIT_TITLE,"已连续坐了 70 分钟",2,false);for _ in 0..60 {h.frame(vec![]);}
-    h.click_text("知道了");assert!(h.app.notice.is_none());assert!((h.app.sit_due()-h.t-3600.0).abs()<5.0);assert_eq!(h.app.water.drunk_ml,0);
+    let start=h.app.sit_start;
+    h.click_text("知道了");assert!(h.app.notice.is_none());assert!(h.app.sit_away);assert_eq!(h.app.sit_start,start);assert_eq!(h.app.water.drunk_ml,0);
+    // 健康页久坐模式：显示「休息中」，主按钮变成「我回来了」，点它才重新计时。
+    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.app.go(2,1.0);h.hover(H::local(300.0,60.0),0.8);
+    h.click(H::local(124.0,22.0));assert!(h.app.sit_mode);
+    for _ in 0..40 {h.frame(vec![]);}
+    h.hover(H::local(300.0,90.0),0.8);
+    assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="休息中")),"离座时健康页显示休息中");
+    h.click_text("我回来了");assert!(!h.app.sit_away);assert_eq!(h.app.sat_minutes(),0);
+    // 健康页「离座」：同样只是离座，不开始新一轮计时。
+    h.app.notice=None;h.app.alerts.clear();h.app.sit_start=h.t-70.0*60.0;
     h.app.alert(SIT_TITLE,"已连续坐了 70 分钟",2,false);for _ in 0..60 {h.frame(vec![]);}
-    h.click_text("起身了");assert!(h.app.notice.is_none());assert_eq!(h.app.sat_minutes(),0);assert_eq!(h.app.water.drunk_ml,0);
-    // 健康页：点「久坐」分段切换，同一位置的主按钮变成「起身了」、开关管久坐；点「喝水」切回
+    let start=h.app.sit_start;
+    h.click_text("离座");assert!(h.app.notice.is_none());assert!(h.app.sit_away);assert_eq!(h.app.sit_start,start);assert_eq!(h.app.water.drunk_ml,0);
+    // 常驻角标在离座期间保留，点它等于「我回来了」。
+    h.app.sit_back();assert!(!h.app.sit_away);assert_eq!(h.app.sat_minutes(),0);
+    // 健康页：切到久坐后同一位置的主按钮为「离座」；开关只管久坐；切回喝水后按钮可用。
     h.app.sit_start=h.t-30.0*60.0;
     h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.app.go(2,1.0);h.hover(H::local(300.0,60.0),0.8);
-    h.click(H::local(124.0,22.0));assert!(h.app.sit_mode);h.hover(H::local(300.0,90.0),0.8);
-    h.click(H::local(70.0,110.0));assert_eq!(h.app.sat_minutes(),0);assert_eq!(h.app.water.drunk_ml,0);
+    h.click(H::local(124.0,22.0));h.hover(H::local(300.0,90.0),0.8);
+    h.click(H::local(70.0,110.0));assert!(h.app.sit_away,"健康页「离座」也只是离座");assert_eq!(h.app.water.drunk_ml,0);
     let water_remind=h.app.water.remind;
     h.click(H::local(179.0,46.0));assert!(!h.app.settings.sit_remind);assert_eq!(h.app.water.remind,water_remind,"久坐模式的开关只管久坐");
     assert!(!crate::model::Settings::load().sit_remind,"重新加载后应保留久坐开关");
@@ -6147,8 +6441,11 @@ fn calendar_month_refresh_removes_cancelled_cached_event() {
 #[test]
 fn ignored_mail_event_hides_stops_reminders_persists_and_restores() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    let now=chrono::Local::now();let day=now.date_naive();
-    let meeting=crate::mail::Meeting{all_day:false,title:"测试邀请".into(),start:now.timestamp()+600,end:None,at:String::new(),uid:"ignore-me".into()};
+    let now=chrono::Local::now();
+    // 会议固定放在「当前 +10 分钟」；临近零点会跨到次日，查询日期必须跟着会议走。
+    let start=now.timestamp()+600;
+    let day=chrono::DateTime::from_timestamp(start,0).unwrap().with_timezone(&chrono::Local).date_naive();
+    let meeting=crate::mail::Meeting{all_day:false,title:"测试邀请".into(),start,end:None,at:String::new(),uid:"ignore-me".into()};
     h.app.mail.recent.push(crate::mail::Item {received_unix: None, account:"test@qq.com".into(),from:"测试".into(),subject:"邀请".into(),time:String::new(),code:None,html: String::new().into(), summary:String::new().into(),links:vec![],meeting:Some(meeting.clone()),uid:99});
     h.app.toggle_mail_event(&meeting);
     assert!(h.app.calendar_entries(day).is_empty());
@@ -9243,4 +9540,84 @@ fn every_module_settings_tab_maps_to_its_page(){
 /// 设置页的 AI 额度账号默认收起成一行；需要检查明细的测试先把所有账号展开。
 pub(crate) fn open_quota_details(h:&H){
     for account in &h.app.quota.config.accounts {h.ctx.data_mut(|d|d.insert_temp(egui::Id::new(("quota-account-open",account.id.clone())),true));}
+}
+
+#[test]
+fn fullscreen_hidden_still_pops_message_banner(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.settings.hide_fullscreen=true;
+    h.app.settings.fullscreen_message_popup=true;
+    h.app.settings.wechat_notifications=true;
+    h.fullscreen=true;
+    h.frame(vec![]);
+    assert!(h.fullscreen_notice.is_none(),"没有消息时窗口仍应完全隐藏");
+    h.app.receive_wechat_reminder();
+    h.frame(vec![]);
+    let banner=h.fullscreen_notice.expect("全屏隐藏时收到微信消息仍要露出顶部横幅");
+    assert!(banner.min.x>=0.0 && banner.min.y>=0.0 && banner.max.x<=WIN_W && banner.max.y<=WIN_H,"横幅必须完整落在窗口内");
+    assert!(banner.width()>300.0 && banner.width()<WIN_W,"只露横幅宽度，不露整个窗口");
+    assert!(banner.height()<80.0,"横幅高度不能变成展开面板");
+    assert!(!h.app.open,"全屏期间不能因鼠标或消息展开面板");
+    assert!(h.app.notice.as_ref().is_some_and(|a|a.is_message_notice()));
+    // 横幅到期后重新完全隐藏。
+    h.t+=5.0;h.frame(vec![]);
+    assert!(h.fullscreen_notice.is_none(),"4.5 秒后横幅消失，窗口回到隐藏");
+    h.fullscreen=false;h.frame(vec![]);
+    assert!(h.fullscreen_notice.is_none(),"非全屏状态不启用该区域");
+}
+
+#[test]
+fn fullscreen_hidden_message_banner_beats_invisible_internal_alerts(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.settings.hide_fullscreen=true;h.app.settings.wechat_notifications=true;
+    h.fullscreen=true;h.frame(vec![]);
+    h.cmds.clear();
+    h.app.alert("系统音量","50%",5,false);
+    h.app.receive_wechat_reminder();
+    h.frame(vec![]);
+    assert!(h.app.notice.as_ref().is_some_and(|a|a.is_message_notice()),"看不见的内部提醒不能挡住消息横幅");
+    assert!(h.fullscreen_notice.is_some());
+    assert!(!h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Notify(..))),"消息横幅不该额外发 Windows 系统通知");
+}
+
+#[test]
+fn fullscreen_message_popup_setting_controls_the_banner(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    assert!(crate::model::Settings::default().fullscreen_message_popup,"默认开启：全屏仍弹消息");
+    h.app.settings.hide_fullscreen=true;h.app.settings.fullscreen_message_popup=false;
+    h.app.settings.wechat_notifications=true;
+    h.fullscreen=true;h.frame(vec![]);
+    h.app.receive_wechat_reminder();h.frame(vec![]);
+    assert!(h.fullscreen_notice.is_none(),"关闭开关后全屏期间完全隐藏");
+    assert_eq!(h.app.pending_messengers.len(),1,"未读状态仍保留");
+}
+
+#[test]
+fn fullscreen_hidden_message_banner_buttons_are_clickable(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.settings.hide_fullscreen=true;
+    h.app.settings.fullscreen_message_popup=true;
+    h.app.settings.wechat_notifications=true;
+    h.fullscreen=true;h.frame(vec![]);
+    h.app.receive_wechat_reminder();h.frame(vec![]);
+    assert!(h.fullscreen_notice.is_some(),"先要有可见的消息横幅");
+    // 等横幅展开动画稳定，文字与按钮才进入可点击状态。
+    for _ in 0..60 {h.frame(vec![]);}
+
+    // 全屏期间横幅自己接收点击：「查看」仍能唤起对应聊天窗口。
+    h.cmds.clear();
+    h.click_text("查看");
+    assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::ViewMessenger(_))),"全屏横幅上的「查看」要能点");
+    assert!(!h.app.open,"点横幅不应展开岛体");
+    assert!(h.fullscreen_notice.is_some(),"点「查看」本身不收起横幅");
+
+    // 「关闭」立即收起横幅，窗口重新完全隐藏。
+    h.click_text("关闭");
+    assert!(h.app.notice.is_none(),"全屏横幅上的「关闭」要能点");
+    h.frame(vec![]);
+    assert!(h.fullscreen_notice.is_none(),"横幅收起后窗口回到完全隐藏");
 }

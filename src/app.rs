@@ -423,6 +423,9 @@ mod blur_piece_tests {
 pub struct FrameOut {
     /// 原生窗口应保留的可见区域（相对 `win` 左上角）。
     pub region: Rect,
+    /// 全屏隐藏期间唯一露出的消息横幅区域（相对 `win` 左上角）；None 表示窗口仍完全隐藏。
+    /// 这同时也是该状态下唯一的鼠标命中区，横幅上的「查看 / 关闭」可点，其余区域仍穿透。
+    pub fullscreen_notice: Option<Rect>,
     /// 毛玻璃 + 系统模糊时，替代 `region` 的贴合轮廓；其余情况为 None。
     pub glass: Option<Vec<GlassShape>>,
     /// 鼠标命中区（相对 `win` 左上角），区域外点击穿透到下层窗口。
@@ -784,9 +787,31 @@ pub struct App {
     pub(crate) last_reminder: f64,
     pub(crate) health_pending: [bool;2],
     pub(crate) fullscreen_hidden: bool,
-    /// 久坐计时起点，确认提醒或点「起身了」后重置。
+    /// 久坐计时起点：只有点「我回来了」（或刚启动 / 重新打开久坐提醒）才重置。
     pub(crate) sit_start: f64,
+    /// 已起身离开、正在等用户回来。此期间不累计久坐、也不再弹提醒。
+    /// 不持久化：重启视为人已回到座位，从启动时刻开始新一轮。
+    pub(crate) sit_away: bool,
+    /// 离座时刻，健康页用来显示「已离开 X 分钟」。
+    pub(crate) sit_away_at: f64,
+    /// 悬浮球拖动中的临时位置；None 表示按设置停靠。
+    pub(crate) sit_ball_drag: Option<(f32, f32)>,
+    /// 本次按下是否发生过拖动，用于避免拖动松手被当成点击。
+    pub(crate) sit_ball_dragged: bool,
     pub(crate) sit_t: Spring,
+    /// 当前时钟的 HH:MM，来自 Env（测试里也是虚拟时钟），给历史记录打时间戳。
+    pub(crate) clock_hm: String,
+    /// 按天保存的喝水 / 久坐历史，只给设置里的「健康数据」用。
+    pub(crate) health_history: model::HealthHistory,
+    /// 设置里正在查看的日期；空串表示今天。
+    pub(crate) health_history_day: String,
+    /// 健康数据页的月历是否展开，以及正在浏览的月份 "YYYY-MM"（空串表示跟着所选日期）。
+    pub(crate) health_cal_open: bool,
+    pub(crate) health_cal_month: String,
+    /// 上次把「正在坐着」结算进历史的时刻（Env::t 秒）。
+    pub(crate) health_last_t: f64,
+    /// 当前这一段久坐的坐下时刻 HH:MM；离座后回来会更新，另起一段。
+    pub(crate) sit_session_start: String,
 
     // 专注
     pub(crate) pomo: Pomo,
@@ -981,7 +1006,18 @@ impl App {
             health_pending: model::load_health_pending(),
             fullscreen_hidden: false,
             sit_start: 0.0,
+            sit_away: false,
+            sit_away_at: 0.0,
+            sit_ball_drag: None,
+            sit_ball_dragged: false,
             sit_t: Spring::new(1.0, 400.0, 0.8),
+            clock_hm: String::new(),
+            health_history: model::HealthHistory::load(),
+            health_history_day: String::new(),
+            health_cal_open: false,
+            health_cal_month: String::new(),
+            health_last_t: 0.0,
+            sit_session_start: String::new(),
             pomo: Pomo { phase: Phase::Focus, remaining: focus_seconds, running: false }, settings_editing:false,
             ring_shown: Spring::new(1.0, 160.0, 0.95),
             reset_spin: Spring::new(0.0, 160.0, 0.82),
@@ -1844,6 +1880,7 @@ impl App {
         let elapsed = self.last_t.map(|at| (env.t - at).max(0.0) as f32).unwrap_or(0.0);
         self.last_t = Some(env.t);
         self.t = env.t;
+        self.clock_hm = env.clock.get(..5).unwrap_or("00:00").to_string();
         self.todo_reload_tick();
         self.fullscreen_hidden=env.fullscreen_hidden;
         self.quota_tick();
@@ -2019,7 +2056,8 @@ impl App {
             }
         } else {self.wheel_delta=0.0;}
         let volume_dragging=self.music_volume_open && ctx.is_being_dragged(egui::Id::new(("card-drag",true,"m-volume-track")));
-        let want = (page_hover && !self.hover_lock && (self.compact_notices()||self.notice.is_none()||self.open)) || self.open && on_notice || (self.open && self.t<self.forced_open_until) || self.drag_hot || volume_dragging || (self.is_editing() && self.open);
+        // 全屏隐藏期间鼠标仍会被感知，但不能因此展开面板（否则消息横幅会变成面板一角）。
+        let want = !env.fullscreen_hidden && ((page_hover && !self.hover_lock && (self.compact_notices()||self.notice.is_none()||self.open)) || self.open && on_notice || (self.open && self.t<self.forced_open_until) || self.drag_hot || volume_dragging || (self.is_editing() && self.open));
         self.morph(want, inside, env.t, dt);
         self.update_pet(env, cx);
 
@@ -2122,7 +2160,7 @@ impl App {
                     c.circle(22.0,10.5,2.0,Color32::from_rgb(255,72,72));
                 }else{crate::extras::notice_badge(&c,18.0,15.0,&a);}
                 let button=crate::quota_ui::bar_tooltip(c.hit(0.0,0.0,36.0,BAR_H,"notice-badge"),format!("{}\n{}",a.title,a.body));
-                if button.clicked(){if let Some(kind)=a.health(){self.confirm_health_reminder(kind);}else{self.notice_details=!self.notice_details;}}
+                if button.clicked(){if let Some(kind)=a.health(){self.tap_health_reminder(kind);}else{self.notice_details=!self.notice_details;}}
             }else if self.t<self.notification_bell_until {
                 paint::bell(&c.scaled(20.0,14.0,1.2),20.0,14.0,theme::WHITE,paint::bell_swing(self.t-self.notification_bell_at));
                 c.circle(24.0,9.5,2.0,Color32::from_rgb(255,72,72));
@@ -2188,13 +2226,14 @@ impl App {
 
         // ---------- 输出 ----------
         let rel = |r: Rect| r.translate(-win.min.to_vec2());
+        let (bw, bh) = self.base_size();
+        let collapsed_region = Rect::from_center_size(Pos2::new(cx, top + (bh * SWELL.1 + 12.0) / 2.0), Vec2::new(bw * SWELL.0 + 24.0, bh * SWELL.1 + 12.0));
         let mut region = if side {
             // 侧边：面板从边缘滑出，区域包含肩部（沿边缘上下）与外侧阴影，并一直延伸到屏幕边缘。
             let r=if p > 0.02 || self.open {
                 let height=self.expanded_height().max(self.h.pos)*1.08+FLARE*2.0+24.0;
                 self.island_rect(win,PW+20.0,height).union(panel.expand(20.0))
             } else {
-                let (bw,bh)=self.base_size();
                 self.island_rect(win,bw*SWELL.1+14.0,bh*SWELL.0+FLARE+16.0).union(panel.expand(12.0))
             };
             if dock==model::Dock::Left {Rect::from_min_max(Pos2::new(win.left(),r.top()),r.max)} else {Rect::from_min_max(r.min,Pos2::new(win.right(),r.bottom()))}
@@ -2202,8 +2241,7 @@ impl App {
             let height=self.expanded_height().max(self.h.pos)*1.08+16.0;
             Rect::from_center_size(Pos2::new(cx, top + height/2.0), Vec2::new(PW + FLARE * 2.0 + 56.0, height))
         } else {
-            let (bw, bh) = self.base_size();
-            Rect::from_center_size(Pos2::new(cx, top + (bh * SWELL.1 + 12.0) / 2.0), Vec2::new(bw * SWELL.0 + 24.0, bh * SWELL.1 + 12.0))
+            collapsed_region
         };
         // 拿起放大、甩动拉伸以及加深的投影都要留在窗口区域内，否则两端会被系统裁掉。
         if self.drag_lift.pos.abs()>0.005 || self.drag_stretch.pos.abs()>0.001 {region=region.union(panel.expand2(Vec2::new(18.0,22.0)));}
@@ -2278,6 +2316,14 @@ impl App {
         // 交互形变保持 60 帧，媒体 30 帧；小表情 20 帧，睡眠 10 帧，静态界面每秒核对提醒。
         let repaint_after=std::time::Duration::from_secs_f64(if transitioning{1.0/60.0}else if ambient{1.0/30.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0});
         cmds.append(&mut self.pending);
+        // 全屏隐藏时窗口区域本来归零；消息横幅是唯一例外：只露出顶部这一条，
+        // 岛体本体仍隐藏，这一条同时作为唯一可点击区域供「查看 / 关闭」使用。
+        let fullscreen_notice = if env.fullscreen_hidden && self.settings.fullscreen_message_popup
+            && self.settings.notifications && !self.open && !self.compact_notices()
+            && self.notice.as_ref().is_some_and(|a|a.is_message_notice()) {
+            let banner=if side {panel.expand2(Vec2::new(12.0,8.0))} else {collapsed_region};
+            Some(rel(banner).intersect(ui.max_rect()))
+        } else {None};
         let next_hit=if side {self.side_hit_rect(win,self.progress())} else {self.hit_rect(cx,top,self.progress())};
         if page_before!=self.page && self.open {
             let previous=self.page_scroll_area.map_or(hit,|area|hit.union(area));
@@ -2296,6 +2342,7 @@ impl App {
         }
         FrameOut {
             region: rel(floating_toast.into_iter().chain(self.shelf_menu_rect.map(|r|r.union(r + ctx.style().visuals.popup_shadow.margin()).expand(1.0 / ctx.pixels_per_point()))).fold(region,Rect::union).intersect(ui.max_rect())),
+            fullscreen_notice,
             glass: glass_region,
             hit: rel(next_hit),
             page_scroll_area:self.page_scroll_area.map(rel),
@@ -2448,8 +2495,9 @@ impl App {
             if cy< -slot || cy>height+slot {continue;}
             kind.icon(&inner,x,cy,0.8);
             inner.circle(x+10.0,cy-9.0,2.6,Color32::from_rgb(255,59,48));
-            let button=crate::quota_ui::bar_tooltip(inner.hit(0.0,cy-slot/2.0,UNREAD_W,slot,kind.id().to_string()),format!("{} · 点击确认，重新计时",kind.label()));
-            if button.clicked(){self.confirm_health_reminder(kind);}
+            let tip=if kind==HealthReminder::Sit && self.sit_away {"待回来 · 点击表示「我回来了」，重新开始计时"} else {"点击处理提醒（不会重新开始计时）"};
+            let button=crate::quota_ui::bar_tooltip(inner.hit(0.0,cy-slot/2.0,UNREAD_W,slot,kind.id().to_string()),format!("{} · {}",kind.label(),tip));
+            if button.clicked(){self.tap_health_reminder(kind);}
         }
         if max_scroll>0.0 {
             // 还有没露出的图标：上下边缘各一条淡淡的指示。
@@ -2492,7 +2540,8 @@ impl App {
             let start=if k==0{0.0}else{(if horizontal{x}else{y})-step/2.0};
             let end=if k+1==icons{length}else{(if horizontal{x}else{y})+step/2.0};
             let button=if horizontal{c.hit(start,0.0,end-start,BAR_H,kind.id().to_string())}else{c.hit(0.0,start,32.0,end-start,kind.id().to_string())};
-            if crate::quota_ui::bar_tooltip(button,format!("{} · 点击确认，重新计时",kind.label())).clicked(){self.confirm_health_reminder(kind);}
+            let tip=if kind==HealthReminder::Sit && self.sit_away {"待回来 · 点击表示「我回来了」，重新开始计时"} else {"点击处理提醒（不会重新开始计时）"};
+            if crate::quota_ui::bar_tooltip(button,format!("{} · {}",kind.label(),tip)).clicked(){self.tap_health_reminder(kind);}
         }
     }
     /// 展开面板，让旁边的未读胶囊露出来。
@@ -3086,7 +3135,7 @@ impl App {
             if c.hit(9.0,7.0,28.0,23.0,"subpage-back").clicked(){
                 if self.page==2 && self.health_time {self.health_time=false;} else {self.subpage=None;self.settings_editing=false;}
             }
-            self.page_settings(c);self.nav(c);return false;
+            self.page_settings(c);self.sit_ball(c);self.nav(c);return false;
         }
         let e = self.page_e();
         let in_tx = e < 0.55 && self.page_from != self.page;
@@ -3109,9 +3158,107 @@ impl App {
             self.page_title(self.page, c);
             self.render_page(self.page, c, env, cmds);
         }
+        self.sit_ball(c);
         self.nav(c);
         if self.page==0 && c.live {self.draw_music_volume(c,cmds);}
         in_tx
+    }
+
+    /// 久坐悬浮球：贴面板右边或下边的小圆球，不占页面内容区。
+    /// 静止时半透明缩小，悬停/拖动时放大变实；按住可拖到右边或下边，
+    /// 松手吸附到最近的边并记住位置。点击与托盘、健康页按钮、收起角标
+    /// 共用同一个 `toggle_sit_away()` 状态机。
+    fn sit_ball(&mut self, c: &Card) {
+        if !self.sit_ball_visible() { return; }
+        let h = self.expanded_height();
+        let (cx, cy) = self.sit_ball_center();
+        let away = self.sit_away;
+        let hit_r = 14.0;
+        let r = c.hit_drag(cx - hit_r, cy - hit_r, hit_r * 2.0, hit_r * 2.0, "sit-ball");
+        let (hv, pr) = c.hover_t(&r);
+        let active = hv.max(if self.sit_ball_drag.is_some() { 1.0 } else { 0.0 });
+        let rad = 11.5 + 2.0 * active - 1.0 * pr;
+        let a = 0.52 + 0.48 * active;
+        let (base, rim) = if away {
+            ((34, 118, 72), (120, 226, 160))
+        } else {
+            ((20, 48, 36), (86, 158, 116))
+        };
+        let ink = |rgb: (u8, u8, u8), k: f32| {
+            Color32::from_rgba_unmultiplied(rgb.0, rgb.1, rgb.2, (a * k * 255.0).round() as u8)
+        };
+        c.circle(cx, cy, rad, ink(base, 1.0));
+        c.ring(cx, cy, rad - 0.7, 1.1, ink(rim, 0.75));
+        paint::chair(c, cx, cy + 0.5, 0.40,
+            if away { ink((226, 255, 236), 1.0) } else { ink((158, 230, 186), 1.0) });
+        if away {
+            c.circle(cx + rad * 0.70, cy - rad * 0.70, 3.0, Color32::from_rgb(170, 255, 200));
+        }
+        let tip = if away {
+            format!("我回来了 · 已离开 {} 分钟\n点一下从现在重新计时；按住可拖到右边或下边",
+                ((self.t - self.sit_away_at).max(0.0) / 60.0) as u32)
+        } else {
+            format!("离座 · 已坐 {} 分钟\n不用等提醒，点一下就去活动；按住可拖到右边或下边",
+                self.sat_minutes())
+        };
+        r.clone().on_hover_cursor(egui::CursorIcon::Grab).on_hover_text(tip);
+
+        if r.drag_started() {
+            self.sit_ball_drag = Some((cx, cy));
+            self.sit_ball_dragged = true;
+        }
+        if r.dragged() {
+            if let Some((px, py)) = self.sit_ball_drag {
+                let d = r.drag_delta() / c.s;
+                self.sit_ball_drag = Some((
+                    (px + d.x).clamp(16.0, PW - 16.0),
+                    (py + d.y).clamp(16.0, h - 16.0),
+                ));
+            }
+        }
+        if r.drag_stopped() || (self.sit_ball_drag.is_some() && !r.is_pointer_button_down_on()) {
+            if let Some((fx, fy)) = self.sit_ball_drag.take() {
+                // 离哪条边近就停在哪条边；沿边的位置按面板尺寸归一化后持久保存。
+                let (side, pos) = if PW - fx <= h - fy {
+                    (0u8, (fy / h).clamp(0.0, 1.0))
+                } else {
+                    (1u8, (fx / PW).clamp(0.0, 1.0))
+                };
+                self.settings.sit_ball_side = side;
+                self.settings.sit_ball_pos = pos;
+                self.settings.save();
+            }
+        }
+        if r.clicked() && !self.sit_ball_dragged { self.toggle_sit_away(); }
+        if !r.is_pointer_button_down_on() { self.sit_ball_dragged = false; }
+    }
+
+    /// 久坐模块与久坐提醒都开启时才显示悬浮球。
+    pub(crate) fn sit_ball_visible(&self) -> bool {
+        self.module_on(WATER_PAGE) && self.settings.sit_remind
+    }
+
+    /// 悬浮球中心（面板局部坐标）。右边停靠时 x 固定、下边停靠时 y 固定；
+    /// 两处都避开翻页箭头与居中的页码豆，位置随页面高度自适应。
+    pub(crate) fn sit_ball_center(&self) -> (f32, f32) {
+        if let Some(p) = self.sit_ball_drag { return p; }
+        let h = self.expanded_height();
+        let t = self.settings.sit_ball_pos.clamp(0.0, 1.0);
+        if self.settings.sit_ball_side == 1 {
+            let x = (PW * t).clamp(28.0, PW - 20.0);
+            // 页码豆整行居中，下边停靠要绕过它。
+            let (lo, hi) = (PW / 2.0 - 82.0, PW / 2.0 + 82.0);
+            let x = if x > lo && x < hi {
+                if x < PW / 2.0 { lo - 4.0 } else { hi + 4.0 }
+            } else { x };
+            (x, h - 20.0)
+        } else {
+            let ay = if self.page == 6 || self.page == 8 { 88.0 } else { 68.0 };
+            let y = (h * t).clamp(34.0, h - 20.0);
+            // 右边停靠时让开翻页箭头的可点区域。
+            let y = if y > ay - 27.0 && y < ay + 27.0 { (ay + 27.0).min(h - 20.0) } else { y };
+            (PW - 20.0, y)
+        }
     }
 
     fn page_title(&self, page: usize, c: &Card) {
@@ -3221,12 +3368,29 @@ impl App {
         });
         if seek_done {self.music_seek_ui=None;}
         if self.music_restart_at.is_some_and(|at|self.t>=at+1.5){self.music_restart_at=None;}
+        self.clock_hm = env.clock.get(..5).unwrap_or("00:00").to_string();
         if env.today != self.today {
             self.today = env.today.clone();
             self.water = model::Water::load(&env.today);
             self.last_drink=None;
             self.water_ml = self.water.drunk_ml as f32;
             self.water_ring.snap(self.water.percent() / 100.0);
+            // 新的一天另起一段久坐，别把昨天的坐下时刻带过来。
+            self.sit_session_start = self.clock_hm.clone();
+        }
+        if self.sit_session_start.is_empty() { self.sit_session_start = self.clock_hm.clone(); }
+        // 每分钟把「正在坐着」的时间滚进当天历史：即使直接关掉程序也只丢不到一分钟。
+        // 离座期间不累计；回来时 sit_session_start 更新，于是自然另起一段。
+        if self.health_last_t == 0.0 { self.health_last_t = self.t; }
+        let delta = self.t - self.health_last_t;
+        if delta >= 60.0 {
+            let mins = ((delta / 60.0) as u32).min(60);
+            self.health_last_t = self.t;
+            if mins > 0 && !self.sit_away && self.module_on(WATER_PAGE) && self.settings.sit_remind {
+                self.health_history.record_sitting(&self.today, &self.sit_session_start, &self.clock_hm, mins);
+                self.health_history.prune(180);
+                self.health_history.save();
+            }
         }
         if self.pomo.running && !self.module_on(FOCUS_PAGE) {self.pomo.running=false;}
         if self.pomo.running {
@@ -3255,7 +3419,8 @@ impl App {
         }
         // 专注阶段不打断，等专注结束（通常正好进入休息）再提醒。
         let focusing = self.pomo.running && self.pomo.phase == Phase::Focus;
-        if self.module_on(WATER_PAGE) && self.settings.sit_remind && !self.health_pending[HealthReminder::Sit as usize] && !focusing && self.remind_window(env) && self.t >= self.sit_due() {
+        // 离座等待回来期间不计时也不重复提醒，回来点「我回来了」才开始新一轮。
+        if self.module_on(WATER_PAGE) && self.settings.sit_remind && !self.sit_away && !self.health_pending[HealthReminder::Sit as usize] && !focusing && self.remind_window(env) && self.t >= self.sit_due() {
             self.alert(SIT_TITLE, "起来走走，休息一下", 2, true);
         }
         let now = format!("{} {}", env.today, env.clock.get(..5).unwrap_or("00:00"));

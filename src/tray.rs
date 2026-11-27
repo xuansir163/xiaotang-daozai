@@ -45,6 +45,7 @@ const CMD_MASCOT: u32 = 3;
 const CMD_ABOUT: u32 = 4;
 const CMD_MINIMAL: u32 = 5;
 const CMD_SETTINGS:u32=6;
+const CMD_SIT:u32=7;
 const TIMER_MENU: usize = 12;
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
@@ -56,11 +57,16 @@ pub struct State {
     pub pet: bool,
     pub minimal: bool,
     pub autostart: bool,
+    /// 当前是否在「离座等待回来」：决定菜单第 4 项的文案与动作。
+    pub sit_away: bool,
 }
 
-/// 菜单固定中文：启动 / 吉祥物 / 极简 / —— / 设置 / 关于 / 退出。
-fn labels() -> [&'static str; 6] {
-    ["开机启动", "吉祥物", "极简刘海", "关于岛仔", "退出", "设置…"]
+/// 菜单固定中文：启动 / 吉祥物 / 极简 / —— / 离座或回来 / 设置 / 关于 / 退出。
+/// 第 4 项随久坐状态变化：没到提醒时间也能主动「离座」，离座中则变成「我回来了」。
+fn labels(state: State) -> [&'static str; 7] {
+    ["开机启动", "吉祥物", "极简刘海",
+     if state.sit_away { "我回来了" } else { "我现在离开一下" },
+     "关于岛仔", "退出", "设置…"]
 }
 
 struct Ctx {
@@ -86,6 +92,7 @@ pub enum Event {
     OpenCalendar,
     ToggleMinimal,
     ToggleAutostart,
+    SitToggle,
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -176,7 +183,7 @@ fn remove_icon(hwnd: HWND) {
 }
 
 fn popup_menu(state: State) -> windows::core::Result<HMENU> {
-    let text = labels();
+    let text = labels(state);
     let wide: Vec<Vec<u16>> = text.iter().map(|s| wide(s)).collect();
     unsafe {
         let menu = CreatePopupMenu()?;
@@ -194,9 +201,10 @@ fn popup_menu(state: State) -> windows::core::Result<HMENU> {
         append(check(state.pet), CMD_MASCOT, PCWSTR(wide[1].as_ptr()));
         append(check(state.minimal), CMD_MINIMAL, PCWSTR(wide[2].as_ptr()));
         append(MF_SEPARATOR, 0, PCWSTR::null());
-        append(MF_STRING, CMD_SETTINGS, PCWSTR(wide[5].as_ptr()));
-        append(MF_STRING, CMD_ABOUT, PCWSTR(wide[3].as_ptr()));
-        append(MF_STRING, CMD_EXIT, PCWSTR(wide[4].as_ptr()));
+        append(MF_STRING, CMD_SIT, PCWSTR(wide[3].as_ptr()));
+        append(MF_STRING, CMD_SETTINGS, PCWSTR(wide[6].as_ptr()));
+        append(MF_STRING, CMD_ABOUT, PCWSTR(wide[4].as_ptr()));
+        append(MF_STRING, CMD_EXIT, PCWSTR(wide[5].as_ptr()));
         Ok(menu)
     }
 }
@@ -289,6 +297,7 @@ fn show_menu_at(hwnd: HWND, ctx: &Ctx, x: i32, y: i32) {
                 let _ = ctx.tx.send(Event::ToggleMinimal);
             }
             CMD_SETTINGS => {let _=ctx.tx.send(Event::OpenSettings);}
+            CMD_SIT => {let _=ctx.tx.send(Event::SitToggle);}
             CMD_ABOUT => about(),
             CMD_EXIT => {
                 (ctx.before_exit)();
@@ -602,17 +611,18 @@ mod tests {
 
     #[test]
     fn menu_order_checks_and_separator() {
-        for (state, want) in [
-            (State { pet: false, minimal: false, autostart: false }, [false, false, false]),
-            (State { pet: true, minimal: false, autostart: true }, [true, true, false]),
-            (State { pet: false, minimal: true, autostart: false }, [false, false, true]),
+        for (state, want, sit_text) in [
+            (State { pet: false, minimal: false, autostart: false, sit_away: false }, [false, false, false], "我现在离开一下"),
+            (State { pet: true, minimal: false, autostart: true, sit_away: false }, [true, true, false], "我现在离开一下"),
+            (State { pet: false, minimal: true, autostart: false, sit_away: false }, [false, false, true], "我现在离开一下"),
+            (State { pet: false, minimal: false, autostart: false, sit_away: true }, [false, false, false], "我回来了"),
         ] {
             let menu = popup_menu(state).expect("创建菜单");
             let items = menu_items(menu);
-            assert_eq!(items.len(), 7, "6 项 + 1 分隔线");
+            assert_eq!(items.len(), 8, "7 项 + 1 分隔线");
             assert!(items[3].2, "第 4 项是分隔线");
             let texts: Vec<_> = items.iter().filter(|i| !i.2).map(|i| i.0.as_str()).collect();
-            assert_eq!(texts, ["开机启动", "吉祥物", "极简刘海", "设置…", "关于岛仔", "退出"]);
+            assert_eq!(texts, ["开机启动", "吉祥物", "极简刘海", sit_text, "设置…", "关于岛仔", "退出"]);
             assert_eq!([items[0].1, items[1].1, items[2].1], want, "勾选态应与状态一致");
             unsafe {
                 let _ = DestroyMenu(menu);
@@ -621,8 +631,9 @@ mod tests {
     }
 
     #[test]
-    fn labels_are_fixed_chinese() {
-        assert_eq!(labels(), ["开机启动", "吉祥物", "极简刘海", "关于岛仔", "退出", "设置…"]);
+    fn labels_are_fixed_chinese_and_sit_follows_state() {
+        assert_eq!(labels(State::default()), ["开机启动", "吉祥物", "极简刘海", "我现在离开一下", "关于岛仔", "退出", "设置…"]);
+        assert_eq!(labels(State { sit_away: true, ..Default::default() })[3], "我回来了");
     }
 
     #[test]
@@ -641,8 +652,8 @@ mod tests {
     #[test]
     fn menu_ids_match_original() {
         assert_eq!(
-            [CMD_EXIT, CMD_START, CMD_MASCOT, CMD_ABOUT, CMD_MINIMAL],
-            [1, 2, 3, 4, 5]
+            [CMD_EXIT, CMD_START, CMD_MASCOT, CMD_ABOUT, CMD_MINIMAL, CMD_SIT],
+            [1, 2, 3, 4, 5, 7]
         );
     }
 }

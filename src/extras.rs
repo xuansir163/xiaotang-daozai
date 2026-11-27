@@ -55,6 +55,8 @@ impl Alert {
         }
     }
     pub(crate) fn is_hud(&self)->bool {self.source==AlertSource::Internal && matches!(self.title.as_str(),"系统音量"|"大写锁定"|"键盘输入语言"|"网络连接"|"电源已连接"|"已切换电池供电"|"蓝牙设备")}
+    /// 消息类提醒：聊天客户端与通知中心的来信；健康、待办、会议、系统 HUD 等内部提醒不算。
+    pub(crate) fn is_message_notice(&self)->bool {matches!(self.source,AlertSource::Messenger(_)|AlertSource::External(_))}
 }
 fn bluetooth_notice_content(body:&str)->(&str,&str,Option<u8>){
     if let Some(name)=body.strip_suffix(" · 已断开") {return (name,"已断开",None);}
@@ -155,14 +157,23 @@ fn notice_icon(c:&Card,x:f32,y:f32,a:&Alert) {
 impl App {
     pub(crate) fn health_badges(&self)->Vec<HealthReminder> {
         if self.fullscreen_hidden || !self.module_on(crate::app::WATER_PAGE){return Vec::new();}
-        HealthReminder::ALL.into_iter().filter(|kind|self.health_pending[*kind as usize]
-            && (match kind {HealthReminder::Water=>self.water.remind,HealthReminder::Sit=>self.settings.sit_remind})
-            && (self.open || !self.notice.as_ref().is_some_and(|a|a.health()==Some(*kind)))).collect()
+        HealthReminder::ALL.into_iter().filter(|kind|{
+            // 久坐离座期间也保留角标：既提示「还没回来」，也是「我回来了」的快捷入口。
+            let waiting_back=*kind==HealthReminder::Sit && self.sit_away;
+            (self.health_pending[*kind as usize] || waiting_back)
+                && (match kind {HealthReminder::Water=>self.water.remind,HealthReminder::Sit=>self.settings.sit_remind})
+                && (self.open || !self.notice.as_ref().is_some_and(|a|a.health()==Some(*kind)))
+        }).collect()
     }
+    /// 确认一条健康提醒：喝水从现在起算下一杯；久坐只表示「这条我处理了」，
+    /// 计时冻结并进入「等待回来」，绝不在这里开始新一轮久坐。
     pub(crate) fn confirm_health_reminder(&mut self,kind:HealthReminder) {
         self.health_pending[kind as usize]=false;
         crate::model::save_health_pending(self.health_pending);
-        match kind {HealthReminder::Water=>self.last_reminder=self.t,HealthReminder::Sit=>self.sit_start=self.t}
+        match kind {
+            HealthReminder::Water=>self.last_reminder=self.t,
+            HealthReminder::Sit=>{self.sit_away=true;self.sit_away_at=self.t;}
+        }
         self.alerts.retain(|a|a.health()!=Some(kind));
         if self.notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.notice=None;}
         if self.hud_notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.hud_notice=None;}
@@ -174,19 +185,61 @@ impl App {
         }) as f32
             * 60.0
     }
-    /// 已连续久坐的分钟数。
+    /// 已连续久坐的分钟数；离座期间冻结在起身那一刻。
     pub(crate) fn sat_minutes(&self) -> u32 {
-        ((self.t - self.sit_start).max(0.0) / 60.0) as u32
+        let end=if self.sit_away {self.sit_away_at} else {self.t};
+        ((end - self.sit_start).max(0.0) / 60.0) as u32
     }
-    /// 下一次久坐提醒的时刻：从上次确认或起身起算满 sit_minutes。
+    /// 下一次久坐提醒的时刻：从上次「我回来了」起算满 sit_minutes。
     pub(crate) fn sit_due(&self) -> f64 {
         self.sit_start + self.settings.sit_minutes as f64 * 60.0
     }
-    /// 「起身了」：久坐计时归零。
+    /// 「起身了」：只是离座，不开始新一轮计时；等用户回来点「我回来了」。
     pub(crate) fn stood_up(&mut self) {
         self.confirm_health_reminder(HealthReminder::Sit);
         self.pet.react(PetState::Happy);
-        self.say("久坐计时已重新开始");
+        self.say("先去活动吧，回来点「我回来了」才重新计时");
+    }
+    /// 离座 / 回来的统一入口：坐着（哪怕还没到提醒时间）点一下就离座，
+    /// 已在离座状态点一下就是「我回来了」。健康页按钮和托盘菜单共用。
+    pub fn toggle_sit_away(&mut self) {
+        if self.sit_away { self.sit_back(); } else { self.stood_up(); }
+    }
+    /// 供托盘菜单同步当前文案。
+    pub fn sit_away_now(&self) -> bool { self.sit_away }
+    /// 「我回来了」：唯一让久坐计时重新开始的地方。
+    pub(crate) fn sit_back(&mut self) {
+        self.sit_away=false;
+        self.sit_away_at=0.0;
+        self.sit_start=self.t;
+        self.sit_session_start=self.clock_hm.clone();
+        self.health_pending[HealthReminder::Sit as usize]=false;
+        crate::model::save_health_pending(self.health_pending);
+        self.alerts.retain(|a|a.health()!=Some(HealthReminder::Sit));
+        if self.notice.as_ref().is_some_and(|a|a.health()==Some(HealthReminder::Sit)){self.notice=None;}
+        if self.hud_notice.as_ref().is_some_and(|a|a.health()==Some(HealthReminder::Sit)){self.hud_notice=None;}
+        self.pet.react(PetState::Happy);
+        self.say("欢迎回来，久坐计时重新开始");
+    }
+    /// 重新打开/关闭久坐提醒：用户此刻就在座位上，从现在起算一轮。
+    pub(crate) fn reset_sit_timer(&mut self) {
+        self.sit_away=false;
+        self.sit_away_at=0.0;
+        self.sit_start=self.t;
+        self.sit_session_start=self.clock_hm.clone();
+        self.health_pending[HealthReminder::Sit as usize]=false;
+        crate::model::save_health_pending(self.health_pending);
+        self.alerts.retain(|a|a.health()!=Some(HealthReminder::Sit));
+        if self.notice.as_ref().is_some_and(|a|a.health()==Some(HealthReminder::Sit)){self.notice=None;}
+        if self.hud_notice.as_ref().is_some_and(|a|a.health()==Some(HealthReminder::Sit)){self.hud_notice=None;}
+    }
+    /// 常驻角标 / 通知左侧区域的点击：待处理就先确认，已在等待回来就直接「我回来了」。
+    pub(crate) fn tap_health_reminder(&mut self,kind:HealthReminder) {
+        if kind==HealthReminder::Sit && self.sit_away && !self.health_pending[HealthReminder::Sit as usize] {
+            self.sit_back();
+        } else {
+            self.confirm_health_reminder(kind);
+        }
     }
     /// 现在是否在午休免打扰时段内（支持跨午夜；起止相同视为未设置）。
     pub(crate) fn lunch_now(&self, env: &Env) -> bool {
@@ -433,6 +486,15 @@ impl App {
         {
             self.notice = None;
         }
+        // 全屏隐藏时只有消息横幅可见：别让看不见的内部提醒占着横幅位置，消息一律优先。
+        if self.fullscreen_hidden && self.settings.fullscreen_message_popup {
+            if self.notice.as_ref().is_some_and(|a|!a.is_message_notice()) {self.notice=None;}
+            if self.notice.is_none() {
+                if let Some(pos)=self.alerts.iter().position(|a|a.is_message_notice()) {
+                    let mut a=self.alerts.remove(pos).unwrap();a.at=self.t;self.notice=Some(a);
+                }
+            }
+        }
         if self.notice.is_none() {
             if let Some(mut a) = self.alerts.pop_front() {
                 a.at = self.t;
@@ -565,7 +627,7 @@ impl App {
                 }
             }
             if let Some(kind)=a.health() {
-                if nc.hit(0.0,0.0,175.0,44.0,"health-notice-confirm").clicked(){self.confirm_health_reminder(kind);}
+                if nc.hit(0.0,0.0,175.0,44.0,"health-notice-confirm").clicked(){self.tap_health_reminder(kind);}
             }
         }
     }
@@ -630,6 +692,9 @@ impl App {
         let amount = self.water.drunk_ml.saturating_sub(before);
         self.last_drink = Some((amount, hour));
         self.confirm_health_reminder(HealthReminder::Water);
+        self.health_history.record_drink(&self.today, &self.clock_hm, amount);
+        self.health_history.prune(180);
+        self.health_history.save();
         self.pet.react(PetState::Satisfied);
         self.say(format!("已记录 {amount} ml"));
         if was < 100.0 && self.water.percent() >= 100.0 {
@@ -1403,11 +1468,14 @@ fn setting_choices(ui:&mut egui::Ui,title:&str,value:&mut u32,values:[u32;3],uni
 /// 设置页分页序号。旧序号保持不变（岛上入口、测试都按序号跳转），新增外观与位置两页。
 pub(crate) const SETTINGS_TAB_APPEARANCE: usize = 13;
 pub(crate) const SETTINGS_TAB_POSITION: usize = 14;
+/// 健康数据（按天回看喝水与久坐）单独一页，不占岛上悬浮球。
+pub(crate) const SETTINGS_TAB_HEALTH: usize = 15;
 /// 侧栏：一项就是一页，不再有页内子标签。专注与健康（2、3）、待办与置物（4、5）各合成一页；关于固定左下角。
 /// 第四列是这一项之前的分组标题。
-const SETTINGS_GROUPS: [(&str,usize,usize,&str);13] = [
+const SETTINGS_GROUPS: [(&str,usize,usize,&str);14] = [
     ("通用",0,0,"岛仔"), ("外观",SETTINGS_TAB_APPEARANCE,SETTINGS_TAB_APPEARANCE,""), ("位置",SETTINGS_TAB_POSITION,SETTINGS_TAB_POSITION,""), ("页面管理",10,10,""),
     ("音乐",1,1,"功能"), ("专注与健康",2,3,""), ("待办与置物",4,5,""), ("消息提醒",6,6,""), ("邮箱",7,7,""), ("日程",8,8,""), ("AI 额度",11,11,""), ("天气",12,12,""),
+    ("健康数据",SETTINGS_TAB_HEALTH,SETTINGS_TAB_HEALTH,""),
     ("关于",9,9,""),
 ];
 /// 分页标题；合并页（3→2、5→4）显示合并后的名字。
@@ -1416,6 +1484,35 @@ fn settings_tab_title(tab:usize)->&'static str{
 }
 #[cfg(test)]
 pub(crate) fn settings_tab_group_for_tests(tab:usize)->&'static str{settings_tab_title(tab)}
+
+/// 健康数据页的日历小工具：历史文件统一用 "YYYY-MM-DD"，月历用 "YYYY-MM"。
+/// 交给 chrono 做日历运算，跨月、跨年、闰年都不会算错。
+pub(crate) fn health_date(s:&str)->Option<chrono::NaiveDate>{
+    chrono::NaiveDate::parse_from_str(s,"%Y-%m-%d").ok()
+}
+pub(crate) fn health_date_key(d:chrono::NaiveDate)->String{d.format("%Y-%m-%d").to_string()}
+pub(crate) fn health_shift_day(s:&str,delta:i64)->String{
+    health_date(s).and_then(|d|d.checked_add_signed(chrono::Duration::days(delta)))
+        .map(health_date_key).unwrap_or_else(||s.to_string())
+}
+pub(crate) fn health_month_key(s:&str)->String{
+    health_date(s).map(|d|d.format("%Y-%m").to_string())
+        .unwrap_or_else(||s.chars().take(7).collect())
+}
+/// 月份加减：先把年月换算成从公元元年起的月序号，再拆回年月。
+pub(crate) fn health_shift_month(month:&str,delta:i32)->String{
+    let mut parts=month.split('-');
+    let y=parts.next().and_then(|v|v.parse::<i32>().ok()).unwrap_or(2026);
+    let m=parts.next().and_then(|v|v.parse::<i32>().ok()).unwrap_or(1);
+    let n=y*12+(m-1)+delta;
+    format!("{:04}-{:02}",n.div_euclid(12),n.rem_euclid(12)+1)
+}
+pub(crate) fn health_month_first(month:&str)->Option<chrono::NaiveDate>{
+    let mut parts=month.split('-');
+    let y=parts.next()?.parse::<i32>().ok()?;
+    let m=parts.next()?.parse::<u32>().ok()?;
+    chrono::NaiveDate::from_ymd_opt(y,m,1)
+}
 
 impl App {
     /// 功能页顶部卡片：名称、说明和开启状态。开关统一在「页面管理」；关闭时这里给出「开启」入口。
@@ -1451,6 +1548,196 @@ impl App {
         }
         self.module_on(page)
     }
+    /// 设置 → 健康数据：上面按天汇总「哪天喝了多少水 / 坐了多久」，
+    /// 下面是选中那天的逐条喝水记录与每段久坐的起止时刻。数据全部来自本机历史文件。
+    pub(crate) fn health_history_ui(&mut self, ui:&mut egui::Ui) {
+        fn minutes_label(m:u32)->String {
+            if m>=60 {format!("{} 小时 {} 分",m/60,m%60)} else {format!("{} 分钟",m)}
+        }
+        let ctx=ui.ctx().clone();
+        let dim=settings_color(&ctx,Color32::from_gray(170),Color32::from_gray(92));
+        let fg=settings_color(&ctx,Color32::WHITE,Color32::from_rgb(30,34,41));
+        let accent=settings_color(&ctx,Color32::from_rgb(88,166,255),Color32::from_rgb(42,110,205));
+        let cell_bg=settings_color(&ctx,Color32::from_rgb(44,44,48),Color32::from_rgb(236,239,244));
+        let today=self.today.clone();
+        let mut dates:Vec<String>=self.health_history.days.keys().cloned().collect();
+        if !dates.iter().any(|d|d==&today){dates.push(today.clone());}
+        let shown=if self.health_history_day.is_empty(){today.clone()}else{self.health_history_day.clone()};
+        if self.health_cal_month.is_empty(){self.health_cal_month=health_month_key(&shown);}
+        let today_d=health_date(&today);
+        let shown_d=health_date(&shown);
+        let can_forward=matches!((shown_d,today_d),(Some(s),Some(t)) if s<t);
+
+        // 日期切换：‹ › 仍可逐天挪，「选日期」展开月历一次跳到任意一天。
+        let mut jump:Option<String>=None;
+        ui.horizontal(|ui|{
+            if ui.button("‹").on_hover_text("前一天").clicked(){jump=Some(health_shift_day(&shown,-1));}
+            ui.label(egui::RichText::new(shown.as_str()).size(14.0).strong().color(fg));
+            if ui.add_enabled(can_forward,egui::Button::new("›")).on_hover_text("后一天").clicked(){jump=Some(health_shift_day(&shown,1));}
+            if ui.button("今天").clicked(){jump=Some(today.clone());}
+            if ui.button(if self.health_cal_open{"收起日历"}else{"选日期"}).on_hover_text("打开月历，直接跳到任意一天；带圆点的日子有记录").clicked(){
+                self.health_cal_open=!self.health_cal_open;
+                if self.health_cal_open{self.health_cal_month=health_month_key(&shown);}
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                ui.label(egui::RichText::new(format!("共 {} 天有记录",dates.len())).size(11.0).color(dim));
+            });
+        });
+        if let Some(d)=jump{self.health_history_day=d.clone();self.health_cal_month=health_month_key(&d);}
+        let shown=if self.health_history_day.is_empty(){today.clone()}else{self.health_history_day.clone()};
+        ui.add_space(4.0);
+
+        // 月历：点任意一天直接跳过去，不必 ‹ › 一天天来回换。带「·」的日子有记录，未来日期不可选。
+        if self.health_cal_open {
+            let month=self.health_cal_month.clone();
+            let today_month=health_month_key(&today);
+            let grid=health_month_first(&month).map(crate::calendar::month_grid);
+            let prefix=format!("{month}-");
+            let (month_water,month_sit)=self.health_history.days.iter()
+                .filter(|(k,_)|k.starts_with(&prefix))
+                .fold((0u32,0u32),|(w,s),(_,d)|(w+d.water_ml(),s+d.sit_minutes()));
+            let mut month_delta=0i32;
+            let mut this_month=false;
+            let mut cal_pick:Option<String>=None;
+            settings_card(ui,|ui|{
+                ui.horizontal(|ui|{
+                    if ui.button("上月").on_hover_text("往前翻一个月").clicked(){month_delta=-1;}
+                    let mut parts=month.split('-');
+                    let y=parts.next().unwrap_or("2026");
+                    let m=parts.next().unwrap_or("1").trim_start_matches('0');
+                    ui.label(egui::RichText::new(format!("{y} 年 {m} 月")).size(13.0).strong().color(fg));
+                    if ui.add_enabled(month<today_month,egui::Button::new("下月")).on_hover_text("往后翻一个月").clicked(){month_delta=1;}
+                    if ui.button("本月").clicked(){this_month=true;}
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                        ui.label(egui::RichText::new(format!("本月 {month_water} ml · {}",minutes_label(month_sit))).size(11.0).color(dim));
+                    });
+                });
+                ui.add_space(5.0);
+                egui::Grid::new("health-cal-grid").num_columns(7).spacing([3.0,3.0]).show(ui,|ui|{
+                    for w in ["一","二","三","四","五","六","日"] {
+                        let (rect,_)=ui.allocate_exact_size(egui::vec2(36.0,18.0),egui::Sense::hover());
+                        ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,w,egui::FontId::proportional(11.0),dim);
+                    }
+                    ui.end_row();
+                    if let Some(grid)=grid {
+                        for (i,d) in grid.iter().enumerate() {
+                            if i>0 && i%7==0 {ui.end_row();}
+                            let key=health_date_key(*d);
+                            if !key.starts_with(&prefix) {
+                                ui.add_sized(egui::vec2(36.0,22.0),egui::Label::new(""));
+                                continue;
+                            }
+                            let day=self.health_history.days.get(&key);
+                            let has=day.map(|v|v.water_ml()>0||v.sit_minutes()>0).unwrap_or(false);
+                            let no=key[8..10].trim_start_matches('0');
+                            let label=if has{format!("{no}·")}else{no.to_string()};
+                            let selected=key==shown;
+                            let future=matches!((health_date(&key),today_d),(Some(k),Some(t)) if k>t);
+                            let color=if selected{Color32::WHITE}else if future{dim}else if has{accent}else{fg};
+                            let mut btn=egui::Button::new(egui::RichText::new(label).size(11.5).color(color))
+                                .min_size(egui::vec2(36.0,22.0)).frame(false).corner_radius(6.0);
+                            btn=if selected{btn.fill(accent)}
+                                else if key==today{btn.stroke(egui::Stroke::new(1.0,accent))}
+                                else{btn.fill(cell_bg)};
+                            let r=ui.add_enabled(!future,btn);
+                            if r.clicked(){cal_pick=Some(key.clone());}
+                            if let Some(v)=day {
+                                let _=r.on_hover_text(format!("喝水 {} ml · 久坐 {}",v.water_ml(),minutes_label(v.sit_minutes())));
+                            }
+                        }
+                    }
+                });
+            });
+            if month_delta!=0{self.health_cal_month=health_shift_month(&month,month_delta);}
+            if this_month{self.health_cal_month=today_month.clone();}
+            if let Some(key)=cal_pick {
+                self.health_history_day=key.clone();
+                self.health_cal_month=health_month_key(&key);
+                self.health_cal_open=false;
+            }
+            settings_hint(ui,"日历里点任意日期即可查看；带圆点的日子有记录，未来日期不可选。也可以直接点下面「按天汇总」里的某一天。");
+            ui.add_space(6.0);
+        }
+
+        // 按天汇总：点某一天直接切到那天的明细。
+        settings_label(ui,"按天汇总");
+        let rows=self.health_history.rows(60);
+        let mut picked:Option<String>=None;
+        settings_card(ui,|ui|{
+            egui::Grid::new("health-history-days").num_columns(3).spacing([20.0,6.0]).striped(true).show(ui,|ui|{
+                ui.label(egui::RichText::new("日期").size(11.5).color(dim));
+                ui.label(egui::RichText::new("喝水").size(11.5).color(dim));
+                ui.label(egui::RichText::new("久坐").size(11.5).color(dim));
+                ui.end_row();
+                if rows.is_empty(){ui.label("暂无记录");ui.label("—");ui.label("—");ui.end_row();}
+                for (d,w,sm) in &rows {
+                    if ui.selectable_label(d.as_str()==shown.as_str(),d.as_str()).clicked(){picked=Some(d.clone());}
+                    ui.label(format!("{w} ml"));
+                    ui.label(minutes_label(*sm));
+                    ui.end_row();
+                }
+            });
+        });
+        if let Some(d)=&picked{
+            self.health_history_day=d.clone();
+            self.health_cal_month=health_month_key(d);
+        }
+        let day=picked.clone().unwrap_or_else(||if self.health_history_day.is_empty(){today.clone()}else{self.health_history_day.clone()});
+        let detail=self.health_history.day(&day);
+        ui.add_space(2.0);
+
+        // 当天明细：喝水逐条（时间点 + 容量）。
+        let goal=self.water.goal_ml;
+        settings_label(ui,&format!("{} · 喝水记录",day));
+        settings_card(ui,|ui|{
+            if detail.drinks.is_empty(){
+                ui.label(egui::RichText::new("这天还没有喝水记录").size(12.0).color(dim));
+            }else{
+                egui::Grid::new("health-history-drinks").num_columns(2).spacing([26.0,4.0]).show(ui,|ui|{
+                    for (hm,ml) in &detail.drinks {
+                        ui.label(egui::RichText::new(hm.as_str()).size(12.5).strong());
+                        ui.label(format!("{ml} ml"));
+                        ui.end_row();
+                    }
+                });
+                ui.separator();
+                ui.label(egui::RichText::new(format!("合计 {} ml · {} 次 · 目标 {} ml",detail.water_ml(),detail.drinks.len(),goal)).size(12.0).strong().color(fg));
+            }
+        });
+
+        // 当天明细：久坐逐段（坐下时刻 → 结束时刻 → 时长）。
+        let live_start=self.sit_session_start.clone();
+        let live_sitting=day==today && !self.sit_away && self.settings.sit_remind;
+        settings_label(ui,&format!("{} · 久坐时段",day));
+        settings_card(ui,|ui|{
+            if detail.sits.is_empty() && !live_sitting {
+                ui.label(egui::RichText::new("这天还没有久坐记录").size(12.0).color(dim));
+            }else{
+                egui::Grid::new("health-history-sits").num_columns(3).spacing([18.0,4.0]).show(ui,|ui|{
+                    ui.label(egui::RichText::new("坐下").size(11.0).color(dim));
+                    ui.label(egui::RichText::new("结束").size(11.0).color(dim));
+                    ui.label(egui::RichText::new("时长").size(11.0).color(dim));
+                    ui.end_row();
+                    for (a,b,m) in &detail.sits {
+                        ui.label(egui::RichText::new(a.as_str()).size(12.5).strong());
+                        ui.label(b.as_str());
+                        ui.label(minutes_label(*m));
+                        ui.end_row();
+                    }
+                    if live_sitting {
+                        ui.label(egui::RichText::new(live_start.as_str()).size(12.5).strong());
+                        ui.label("进行中");
+                        ui.label(egui::RichText::new("离座后结算").size(11.0).color(dim));
+                        ui.end_row();
+                    }
+                });
+                ui.separator();
+                ui.label(egui::RichText::new(format!("合计 {} · {} 段",minutes_label(detail.sit_minutes()),detail.sits.len())).size(12.0).strong().color(fg));
+            }
+        });
+        settings_hint(ui,"每次喝水、每分钟坐着的时间都记在本机；离座期间不计时，回来后另起一段。最多保留最近 180 天。");
+    }
+
     pub fn settings_ui(&mut self,ctx:&egui::Context,autostart:bool){
         if !self.settings_open{self.window_layout().close();release_support_codes(ctx);self.weather_source.close();}
         self.updates.poll(ctx);
@@ -1513,6 +1800,7 @@ impl App {
                         12=>egui::include_image!("../assets/settings-icons/system/weather.svg"),
                         7=>egui::include_image!("../assets/settings-icons/system/mail.svg"),
                         8=>egui::include_image!("../assets/settings-icons/system/calendar.svg"),
+                        SETTINGS_TAB_HEALTH=>egui::include_image!("../assets/settings-icons/system/health.svg"),
                         SETTINGS_TAB_APPEARANCE=>egui::include_image!("../assets/settings-icons/system/appearance.svg"),
                         SETTINGS_TAB_POSITION=>egui::include_image!("../assets/settings-icons/system/position.svg"),
                         _=>egui::include_image!("../assets/settings-icons/system/about.svg"),
@@ -1533,6 +1821,7 @@ impl App {
                     // 右侧给滚动条留出空隙，卡片和开关不会被它压住。
                     ui.set_width((ui.available_width()-12.0).max(240.0));
                     match tab {
+                    SETTINGS_TAB_HEALTH=>self.health_history_ui(ui),
                     12=>{
                         let on=self.settings_feature_header(ui,crate::app::WEATHER_PAGE,"当地天气与七日预报",|_,_|{});
                         ui.add_space(4.0);
@@ -1633,6 +1922,8 @@ impl App {
                             if a!=autostart{self.pending.push(Cmd::ToggleAutostart);}
                             ui.separator();
                             setting_row(ui,"全屏时隐藏","全屏隐藏岛仔，健康提醒静默保留",&mut self.settings.hide_fullscreen);
+                            ui.separator();
+                            setting_row(ui,"全屏仍弹消息","隐藏期间收到微信 / QQ 等消息，仍在顶部弹出横幅，可点「查看」或「关闭」；横幅以外点击仍穿透",&mut self.settings.fullscreen_message_popup);
                         });
                         self.avoidance.settings(ui,&mut self.settings);
                         ui.add_space(8.0);
@@ -1790,8 +2081,8 @@ impl App {
                                 });
                                 ui.separator();
                                 let old_sit=self.settings.sit_remind;
-                                setting_row(ui,"久坐提醒","确认提醒或点「起身了」后重新计时",&mut self.settings.sit_remind);
-                                if self.settings.sit_remind!=old_sit {self.confirm_health_reminder(HealthReminder::Sit);}
+                                setting_row(ui,"久坐提醒","起身离开后，点「我回来了」才重新计时",&mut self.settings.sit_remind);
+                                if self.settings.sit_remind!=old_sit {self.reset_sit_timer();}
                                 ui.add_enabled_ui(self.settings.sit_remind,|ui|{
                                     setting_number(ui,"久坐时长",&mut self.settings.sit_minutes,15,180," 分钟",1.0);
                                 });
@@ -1824,6 +2115,15 @@ impl App {
                                     }
                                     settings_hint(ui,"提醒时段和午休对喝水、久坐都生效；专注计时进行中不打扰，结束后再提醒。");
                                 });
+                                ui.separator();
+                                let mut jump=false;
+                                ui.horizontal(|ui|{
+                                    ui.label(egui::RichText::new("按天回看喝了多少水、坐了多久").size(11.5).color(settings_color(ctx,Color32::from_gray(175),Color32::from_gray(90))));
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                                        if ui.button("健康数据 ›").clicked(){jump=true;}
+                                    });
+                                });
+                                if jump {self.settings_tab=SETTINGS_TAB_HEALTH;}
                             });
                         });
                     }

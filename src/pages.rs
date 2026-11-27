@@ -380,7 +380,7 @@ impl App {
             if sit {
                 self.settings.sit_remind = !self.settings.sit_remind;
                 self.settings.save();
-                self.confirm_health_reminder(crate::extras::HealthReminder::Sit);
+                self.reset_sit_timer();
                 self.say(if self.settings.sit_remind { "久坐提醒已打开" } else { "久坐提醒已关闭" });
             } else {
                 self.water.remind = !self.water.remind;
@@ -476,7 +476,10 @@ impl App {
                 if let Some((ml,hour))=self.last_drink.take() {
                     self.water.drunk_ml=self.water.drunk_ml.saturating_sub(ml);
                     self.water.hours[hour]=self.water.hours[hour].saturating_sub(ml);
-                    self.water.save(); self.say("已撤销这次记录");
+                    self.water.save();
+                    self.health_history.undo_last_drink(&self.today, ml);
+                    self.health_history.save();
+                    self.say("已撤销这次记录");
                 }
             }
         }
@@ -509,11 +512,13 @@ impl App {
         }
     }
 
-    /// 久坐：与喝水同一版式，但只讲一件事——「还有多久该起来」。
-    /// 左边大数字是倒计时，状态行补充已坐多久和几点提醒；右侧环是到下次提醒的进度，环心是椅子，
-    /// 提醒后保持待处理，确认或起身后才重新计时。
+    /// 久坐：与喝水同一版式。坐着时是「还有多久该起来」的倒计时；
+    /// 主按钮「离座」随时都能点，不必等提醒到点；点完计时冻结、不再提醒；
+    /// 回来点「我回来了」才重新开始一轮久坐计时。
     fn sit_body(&mut self, c: &Card, env: &Env) {
         let on = self.settings.sit_remind;
+        let away = self.sit_away;
+        let away_min = ((self.t - self.sit_away_at).max(0.0) / 60.0) as u32;
         let sat = self.sat_minutes();
         let goal = self.settings.sit_minutes.max(1);
         let focusing = self.pomo.running && self.pomo.phase == Phase::Focus;
@@ -521,13 +526,16 @@ impl App {
         let in_hours = self.remind_window(env);
         let left = ((self.sit_due() - self.t).max(0.0) / 60.0).ceil() as u32;
         let pending = on && self.health_pending[crate::extras::HealthReminder::Sit as usize];
-        let counting = on && !pending && left > 0;
-        // 待处理时进度停在满环，确认后从零开始。
-        let frac = if on { (1.0 - (self.sit_due() - self.t) / (goal as f64 * 60.0)).clamp(0.0, 1.0) as f32 }
+        let counting = on && !pending && !away && left > 0;
+        // 待处理时进度停在满环；离座时清空，回来后从零开始。
+        let frac = if away { 0.0 }
+            else if on { (1.0 - (self.sit_due() - self.t) / (goal as f64 * 60.0)).clamp(0.0, 1.0) as f32 }
             else { (sat as f32 / goal as f32).clamp(0.0, 1.0) };
         let fill = theme::SIT_GREEN;
 
-        if pending {
+        if away {
+            c.text(44.0, 59.0, "休息中", 24.0, W::Bold, fill, H::Left);
+        } else if pending {
             c.text(44.0, 59.0, "待活动", 24.0, W::Bold, fill, H::Left);
         } else if counting {
             let ww = c.text(44.0, 61.0, &left.to_string(), size::HERO, W::Bold, theme::WHITE, H::Left);
@@ -537,7 +545,8 @@ impl App {
         }
 
         // 已坐 25 分钟 · 10:45 提醒
-        let tail = if pending { "确认提醒或起身后重新计时".to_string() }
+        let tail = if away { format!("已离开 {away_min} 分钟 · 点「我回来了」重新计时") }
+            else if pending { "点「离座」去活动，回来后点「我回来了」".to_string() }
             else if !on { "久坐提醒已关闭".to_string() }
             else if lunch { "午休中不提醒".to_string() }
             else if !in_hours { format!("{:02}:00–{:02}:00 外不提醒", self.settings.water_start, self.settings.water_end) }
@@ -555,17 +564,21 @@ impl App {
             c.fill(44.0, 84.0, (151.0 * frac).max(3.5), 3.5, 1.75, fill);
         }
 
-        let (b, bc) = capsule(c, 43.0, 98.0, 62.0, 25.0, "sit-stand", Color32::from_rgb(24, 84, 52), Color32::from_rgb(30, 104, 64));
+        // 主按钮：「离座」在倒计时中也一直可用，不用等提醒；离座时变成「我回来了」。
+        // 「我回来了」是唯一重新开始计时的入口。
+        let (b, bc) = capsule(c, 43.0, 98.0, if away {64.0} else {62.0}, 25.0, "sit-stand", Color32::from_rgb(24, 84, 52), Color32::from_rgb(30, 104, 64));
         paint::chair(&bc, 55.5, 110.5, 0.36, Color32::from_rgb(150, 230, 180));
-        bc.text(64.0, 114.0, "起身了", size::BODY, W::Semibold, Color32::from_rgb(220, 244, 228), H::Left);
-        if b.on_hover_text("确认已起身，重新计时").clicked() { self.stood_up(); }
+        bc.text(if away {62.0} else {64.0}, 114.0, if away {"我回来了"} else {"离座"}, if away {10.5} else {size::BODY}, W::Semibold, Color32::from_rgb(220, 244, 228), H::Left);
+        let tip=if away {"我回来了 · 从现在重新开始久坐计时"} else {"现在离座 · 不用等提醒，计时先冻结；回来后点「我回来了」才重新计时"};
+        if b.on_hover_text(tip).clicked() { self.toggle_sit_away(); }
 
         // 右侧：与喝水同一个环，环心是椅子。
         Self::progress_ring(c, 292.0, 78.0, 33.0, 6.0, frac, Color32::from_rgb(16, 48, 32), if on { fill } else { Color32::from_gray(90) });
         let (label, ink) = if !on { ("已关", theme::GRAY) }
+            else if away { ("离开", fill) }
             else if pending { ("动一动", fill) }
-            else { ("坐着", Color32::from_gray(217)) };
-        paint::chair(c, 292.0, 76.0, 0.75, if !on { theme::GRAY } else if pending { fill } else { theme::WHITE });
+            else { ("可离座", Color32::from_gray(217)) };
+        paint::chair(c, 292.0, 76.0, 0.75, if !on { theme::GRAY } else if pending || away { fill } else { theme::WHITE });
         c.text(292.0, 101.0, label, 10.5, W::Semibold, ink, H::Center);
     }
 

@@ -43,11 +43,18 @@ fn health_badges_confirm_independently_and_do_not_record_water(){
     assert!((h.app.last_reminder-h.t).abs()<0.1);
     h.hover(H::local(280.0,80.0),1.0);
     click_badge(&mut h,"sit");
+    assert!(h.app.sit_away,"角标第一次点击只确认提醒，进入等待回来");
+    assert!(h.app.sat_minutes()>0,"离座期间已坐时间冻结且不清零");
+    assert_eq!(h.app.water.drunk_ml,0);
+    // 离座期间角标保留；再点一次表示「我回来了」，这一刻才重新计时。
+    h.hover(H::local(280.0,80.0),1.0);
+    click_badge(&mut h,"sit");
+    assert!(!h.app.sit_away);
     assert_eq!(h.app.sat_minutes(),0);
     assert!((h.app.sit_due()-h.t-3600.0).abs()<0.1);
     let alerts=h.app.history.len();
     h.cursor=None;h.t+=44.0*60.0;h.frame(vec![]);assert_eq!(h.app.history.len(),alerts);
-    h.t+=61.0;h.frame(vec![]);assert!(h.app.history.len()>alerts,"确认后再完整计时到点提醒");
+    h.t+=61.0;h.frame(vec![]);assert!(h.app.history.len()>alerts,"回来后再完整计时到点提醒");
 }
 
 #[test]

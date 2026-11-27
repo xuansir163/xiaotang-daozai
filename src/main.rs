@@ -166,6 +166,7 @@ impl Shell {
             pet: app.settings.pet,
             minimal: app.settings.minimal,
             autostart,
+            sit_away: false,
         });
         diagnostics::startup("初始化通知监听");
         #[cfg(windows)]
@@ -253,6 +254,7 @@ impl Shell {
                     self.app.set_minimal(!self.app.settings.minimal);
                     self.app.say(if self.app.settings.minimal { "极简刘海已打开" } else { "极简刘海已关闭" });
                 }
+                Event::SitToggle => self.app.toggle_sit_away(),
                 Event::ToggleAutostart => {
                     let want = !self.autostart;
                     match tray::set_autostart(want) {
@@ -266,7 +268,8 @@ impl Shell {
             }
         }
         if let Some(t) = &self.tray {
-            t.sync(tray::State { pet: self.app.settings.pet, minimal: self.app.settings.minimal, autostart: self.autostart });
+            t.sync(tray::State { pet: self.app.settings.pet, minimal: self.app.settings.minimal,
+                autostart: self.autostart, sit_away: self.app.sit_away_now() });
         }
     }
 
@@ -659,10 +662,13 @@ impl eframe::App for Shell {
             }
             let r = |r: egui::Rect| (r.left(), r.top(), r.width(), r.height());
             // 保留主窗口的事件循环，避免全屏隐藏后设置窗口无法关闭或重新打开。
-            let region=if self.hidden {(0.0,0.0,0.0,0.0)} else {r(out.region)};
-            let hit=if self.hidden || out.click_through && out.notice_hit.is_none() {(0.0,0.0,0.0,0.0)} else {r(out.hit)};
+            // 全屏隐藏时窗口区域归零；只有消息横幅例外，露出顶部这一条。
+            // 横幅自身接收点击（「查看 / 关闭」），横幅以外仍全部穿透给全屏应用。
+            let region=if self.hidden {out.fullscreen_notice.map(|rect|r(rect)).unwrap_or((0.0,0.0,0.0,0.0))} else {r(out.region)};
+            let notice_hit=if self.hidden {out.fullscreen_notice.map(r)} else {out.notice_hit.map(r)};
+            let hit=if self.hidden || out.click_through && notice_hit.is_none() {(0.0,0.0,0.0,0.0)} else {r(out.hit)};
             native.set_page_scroll_area(out.page_scroll_area.filter(|_|!self.hidden && out.expanded),ctx.pixels_per_point());
-            native.update(region, hit, if self.hidden{None}else{out.notice_hit.map(r)},if self.hidden{None}else{out.file_drop_zone.map(r)},if self.hidden{None}else{out.glass.as_deref()},ctx.pixels_per_point(), out.editing, !self.hidden && out.expanded);
+            native.update(region, hit, notice_hit,if self.hidden{None}else{out.file_drop_zone.map(r)},if self.hidden{None}else{out.glass.as_deref()},ctx.pixels_per_point(), out.editing, !self.hidden && out.expanded);
             if !self.hidden && self.app.settings.avoids_top_bar() && self.app.settings.top_bar_on_top && !self.app.settings.dock.is_side() {
                 if let Some(display)=daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id) {
                     native.keep_above_top_bar(display.bounds);
@@ -814,7 +820,10 @@ impl eframe::App for Shell {
         self.app.settings_ui(ctx, autostart);
         self.app.mail_reader_ui(ctx);
         // 翻页以帧起点为准，扣掉本帧已花的时间；入口处的限帧仍然生效。
-        #[cfg(windows)] let repaint_after=if self.hidden {Duration::from_secs(1)}
+        #[cfg(windows)] let repaint_after=if self.hidden {
+            // 横幅期间提高帧率，让弹出与消失及时生效；其余时间仍按 1 秒低频维持状态。
+            if out.fullscreen_notice.is_some() {Duration::from_millis(120)} else {Duration::from_secs(1)}
+        }
             else if out.interactive_transition {out.repaint_after.saturating_sub(self.frame_at.elapsed())}
             else {out.repaint_after};
         #[cfg(not(windows))] let repaint_after=out.repaint_after;

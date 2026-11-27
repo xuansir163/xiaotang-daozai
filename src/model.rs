@@ -70,6 +70,85 @@ pub(crate) fn save_health_pending(pending:[bool;2]) {
     ]);
 }
 
+/// 健康历史：按自然日存「每次喝水」与「每段久坐」，只在设置里的「健康数据」读取。
+/// 与 `water.txt` / `water-extra.txt` 分开：那两份只保留当天进度、跨天会清空，
+/// 这里保留逐日记录，方便回看哪天喝了多少、哪天坐了多久、都是什么时候。
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct HealthDay {
+    /// 每次喝水：(HH:MM, ml)。
+    pub drinks: Vec<(String, u32)>,
+    /// 每段久坐：(坐下 HH:MM, 结束 HH:MM, 分钟)。离座会结束一段，回来另起一段。
+    pub sits: Vec<(String, String, u32)>,
+}
+impl HealthDay {
+    pub fn water_ml(&self) -> u32 { self.drinks.iter().map(|d| d.1).sum() }
+    pub fn sit_minutes(&self) -> u32 { self.sits.iter().map(|s| s.2).sum() }
+}
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct HealthHistory {
+    /// 键为 `YYYY-MM-DD`，按字典序即时间序。
+    pub days: std::collections::BTreeMap<String, HealthDay>,
+}
+impl HealthHistory {
+    pub fn load() -> Self {
+        let path = config_dir().join("health-history.json");
+        fs::read(&path).ok()
+            .and_then(|raw| serde_json::from_slice::<Self>(&raw).ok())
+            .unwrap_or_default()
+    }
+    pub fn save(&self) {
+        let path = config_dir().join("health-history.json");
+        if let Some(parent) = path.parent() { let _ = fs::create_dir_all(parent); }
+        if let Ok(body) = serde_json::to_vec_pretty(self) { let _ = atomic_write(&path, &body); }
+    }
+    /// 取某一天（不存在则返回空），返回克隆值，便于在 UI 闭包里使用。
+    pub fn day(&self, day: &str) -> HealthDay {
+        self.days.get(day).cloned().unwrap_or_default()
+    }
+    pub fn record_drink(&mut self, day: &str, hm: &str, ml: u32) {
+        if ml == 0 { return; }
+        self.days.entry(day.to_string()).or_default().drinks.push((hm.to_string(), ml));
+    }
+    /// 撤销最近一次饮水：只删当天最后一条同容量的记录。
+    pub fn undo_last_drink(&mut self, day: &str, ml: u32) -> bool {
+        let Some(d) = self.days.get_mut(day) else { return false; };
+        if let Some(i) = d.drinks.iter().rposition(|x| x.1 == ml) {
+            d.drinks.remove(i);
+            return true;
+        }
+        false
+    }
+    /// 每结算一分钟就延长「当前这一段」；坐下时刻变了（离座后回来）另起一段。
+    pub fn record_sitting(&mut self, day: &str, start_hm: &str, end_hm: &str, mins: u32) {
+        if mins == 0 { return; }
+        let d = self.days.entry(day.to_string()).or_default();
+        if let Some(last) = d.sits.last_mut() {
+            if last.0 == start_hm {
+                last.1 = end_hm.to_string();
+                last.2 = last.2.saturating_add(mins);
+                return;
+            }
+        }
+        d.sits.push((start_hm.to_string(), end_hm.to_string(), mins));
+    }
+    /// 按天汇总（日期倒序，最近在前），每行 (日期, 喝水 ml, 久坐分钟)。
+    pub fn rows(&self, limit: usize) -> Vec<(String, u32, u32)> {
+        let mut out: Vec<_> = self.days.iter()
+            .map(|(d, v)| (d.clone(), v.water_ml(), v.sit_minutes()))
+            .collect();
+        out.reverse();
+        out.truncate(limit);
+        out
+    }
+    /// 只保留最近 `keep` 天，避免文件无限增长。
+    pub fn prune(&mut self, keep: usize) {
+        if self.days.len() <= keep { return; }
+        let cutoff: Vec<_> = self.days.keys().take(self.days.len() - keep).cloned().collect();
+        for d in cutoff { self.days.remove(&d); }
+    }
+}
+
 pub(crate) fn atomic_write(path:&Path,body:&[u8])->std::io::Result<()> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64,Ordering};
@@ -253,6 +332,8 @@ pub struct Settings {
     pub island_lyrics:bool,
     pub lyric_delay_ms:i32,
     pub hide_fullscreen: bool,
+    /// 全屏隐藏期间，微信/QQ 等消息仍在顶部弹出横幅（岛体本身继续隐藏，点击穿透）。
+    pub fullscreen_message_popup: bool,
     /// 启用顶栏适配，按显示方式避让顶栏或保持岛体在顶栏上方。
     pub avoid_top_bar: bool,
     pub top_bar_on_top: bool,
@@ -265,6 +346,10 @@ pub struct Settings {
     /// 久坐提醒：连续使用电脑达到 sit_minutes 分钟后提醒起身；与喝水共用提醒时段。
     pub sit_remind: bool,
     pub sit_minutes: u32,
+    /// 久坐悬浮球停靠边：0 = 面板右边，1 = 面板下边。
+    pub sit_ball_side: u8,
+    /// 悬浮球沿停靠边的位置（0..1 的比例，随面板高度/宽度换算）。
+    pub sit_ball_pos: f32,
     /// 午休免打扰：lunch_start..lunch_end（一天中的分钟数）内喝水和久坐都不提醒。
     pub lunch_rest: bool,
     pub lunch_start: u32,
@@ -297,7 +382,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true; 9], page_order: [0,1,2,3,4,5,6,7,8], show_clock: true, show_battery: true, show_weather: true, clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code: true, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
+        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true; 9], page_order: [0,1,2,3,4,5,6,7,8], show_clock: true, show_battery: true, show_weather: true, clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, fullscreen_message_popup: true, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, sit_ball_side: 0, sit_ball_pos: 0.85, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code: true, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
     }
 }
 
@@ -395,6 +480,7 @@ impl Settings {
                 "island_lyrics" => s.island_lyrics=v=="1",
                 "lyric_delay_ms" => s.lyric_delay_ms=v.parse::<i32>().unwrap_or(-350).clamp(-5000,5000),
                 "hide_fullscreen" => s.hide_fullscreen = v != "0",
+                "fullscreen_message_popup" => s.fullscreen_message_popup = v != "0",
                 "avoid_top_bar" => s.avoid_top_bar = v != "0",
                 "top_bar_on_top" => s.top_bar_on_top = v == "1",
                 "focus_minutes" => s.focus_minutes = v.parse::<u32>().unwrap_or(25).clamp(1, 180),
@@ -405,6 +491,8 @@ impl Settings {
                 "water_end" => s.water_end = v.parse::<u32>().unwrap_or(22).min(24),
                 "sit_remind" => s.sit_remind = v != "0",
                 "sit_minutes" => s.sit_minutes = v.parse::<u32>().unwrap_or(60).clamp(15, 180),
+                "sit_ball_side" => s.sit_ball_side = if v == "1" { 1 } else { 0 },
+                "sit_ball_pos" => s.sit_ball_pos = v.parse::<f32>().unwrap_or(0.85).clamp(0.0, 1.0),
                 "lunch_rest" => s.lunch_rest = v != "0",
                 "lunch_start" => s.lunch_start = v.parse::<u32>().unwrap_or(720).min(1439),
                 "lunch_end" => s.lunch_end = v.parse::<u32>().unwrap_or(810).min(1439),
@@ -479,6 +567,7 @@ impl Settings {
                 ("island_lyrics".into(),(self.island_lyrics as u8).to_string()),
                 ("lyric_delay_ms".into(),self.lyric_delay_ms.to_string()),
                 ("hide_fullscreen".into(), (self.hide_fullscreen as u8).to_string()),
+                ("fullscreen_message_popup".into(), (self.fullscreen_message_popup as u8).to_string()),
                 ("avoid_top_bar".into(), (self.avoid_top_bar as u8).to_string()),
                 ("top_bar_on_top".into(), (self.top_bar_on_top as u8).to_string()),
                 ("focus_minutes".into(), self.focus_minutes.to_string()),
@@ -489,6 +578,8 @@ impl Settings {
                 ("water_end".into(), self.water_end.to_string()),
                 ("sit_remind".into(), (self.sit_remind as u8).to_string()),
                 ("sit_minutes".into(), self.sit_minutes.to_string()),
+                ("sit_ball_side".into(), self.sit_ball_side.to_string()),
+                ("sit_ball_pos".into(), format!("{:.3}", self.sit_ball_pos.clamp(0.0, 1.0))),
                 ("lunch_rest".into(), (self.lunch_rest as u8).to_string()),
                 ("lunch_start".into(), self.lunch_start.to_string()),
                 ("lunch_end".into(), self.lunch_end.to_string()),
