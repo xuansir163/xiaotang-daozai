@@ -2365,6 +2365,15 @@ impl App {
         self.island_lyrics_active()&&!self.open&&!self.notice.as_ref().is_some_and(|a|a.meeting.is_some()||self.settings.notification_preview&&matches!(a.source,crate::extras::AlertSource::External(_)))
     }
 
+    /// 全屏隐藏期间是否真的有一条可见的消息横幅。
+    /// 横幅是全屏时唯一露出的部分，也是唯一允许交互的部分（「查看 / 关闭」要能点），
+    /// 所以「要不要禁用整块 UI」和「要不要露出横幅区域」必须用同一个判定，避免两者不同步。
+    pub(crate) fn fullscreen_banner_visible(&self, env:&Env)->bool {
+        env.fullscreen_hidden && self.settings.fullscreen_message_popup
+            && self.settings.notifications && !self.open && !self.compact_notices()
+            && self.notice.as_ref().is_some_and(|a|a.is_message_notice())
+    }
+
     /// 换句、分段和展开高亮共用时间调整；正数延后，负数提前。
     pub(crate) fn lyric_position(&self)->f32 {(self.media.position-self.settings.lyric_delay_ms as f64/1000.0)as f32}
 
@@ -2631,9 +2640,6 @@ impl App {
             self.toast_below = !self.open;
         }
         self.fullscreen_hidden=env.fullscreen_hidden;
-        // 全屏隐藏时岛体整体不可交互；但「全屏仍弹消息」的横幅是唯一例外，
-        // 它的「查看 / 关闭」必须能点，所以有可见消息横幅时不能禁用整块 UI。
-        if env.fullscreen_hidden && !self.settings.fullscreen_message_popup { ui.disable(); }
         self.quota_tick();
         self.weather_tick();
         self.current_hour=env.hour();
@@ -3011,6 +3017,11 @@ impl App {
         self.hold_slot=ctx.animate_bool_with_time(egui::Id::new("hold-open-slot"),self.shows_hold_open(),0.18);
 
         // ---------- 绘制 ----------
+        // 全屏隐藏时岛体整体不可交互；唯一例外是此刻真的有一条可见消息横幅：
+        // 它的「查看 / 关闭」必须能点。判定放在 tick_alerts / morph 之后、绘制之前，
+        // 这样和下面 fullscreen_notice 露出的区域用的是同一份状态，不会出现
+        // 「横幅已露出但按钮被禁用」或「没有横幅却整块 UI 可交互」的错位。
+        if env.fullscreen_hidden && !self.fullscreen_banner_visible(env) { ui.disable(); }
         let p = self.progress();
         let (sx, sy) = self.drag_scale();
         // 拿起放大不能超出透明画布，否则两端会被切掉。
@@ -3371,9 +3382,7 @@ impl App {
         cmds.append(&mut self.pending);
         // 全屏隐藏时窗口区域本来归零；消息横幅是唯一例外：只露出顶部这一条，
         // 岛体本体仍隐藏，这一条同时作为唯一可点击区域供「查看 / 关闭」使用。
-        let fullscreen_notice = if env.fullscreen_hidden && self.settings.fullscreen_message_popup
-            && self.settings.notifications && !self.open && !self.compact_notices()
-            && self.notice.as_ref().is_some_and(|a|a.is_message_notice()) {
+        let fullscreen_notice = if self.fullscreen_banner_visible(env) {
             let banner=if side {panel.expand2(Vec2::new(12.0,8.0))} else {collapsed_region};
             Some(rel(banner).intersect(ui.max_rect()))
         } else {None};
