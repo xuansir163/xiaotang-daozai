@@ -6,6 +6,22 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
+/// 没装 Windows SDK（找不到 rc.exe）时退回 MinGW 的 windres：
+/// GNU 工具链本来就用它把 .rc 编成 COFF 资源对象，直接交给链接器即可。
+fn find_windres() -> Option<PathBuf> {
+    if let Some(paths) = env::var_os("PATH") {
+        for dir in env::split_paths(&paths) {
+            let exe = dir.join("windres.exe");
+            if exe.exists() { return Some(exe); }
+        }
+    }
+    for p in [r"D://tools//mingw64//bin//windres.exe", r"C://Program Files (x86)//Dev-Cpp//MinGW64//bin//windres.exe"] {
+        let exe = PathBuf::from(p);
+        if exe.exists() { return Some(exe); }
+    }
+    None
+}
+
 fn find_rc() -> Option<PathBuf> {
     let roots = [
         r"C:\Program Files (x86)\Windows Kits\10\bin",
@@ -29,30 +45,22 @@ fn find_rc() -> Option<PathBuf> {
     found.pop()
 }
 
-/// 没装 Windows SDK（找不到 rc.exe）时退回 MinGW 的 windres：
-/// GNU 工具链本来就用它把 .rc 编成 COFF 资源对象，直接交给链接器即可。
-fn find_windres() -> Option<PathBuf> {
-    if let Some(paths) = env::var_os("PATH") {
-        for dir in env::split_paths(&paths) {
-            let exe = dir.join("windres.exe");
-            if exe.exists() { return Some(exe); }
-        }
-    }
-    for p in [r"D:\tools\mingw64\bin\windres.exe", r"C:\Program Files (x86)\Dev-Cpp\MinGW64\bin\windres.exe"] {
-        let exe = PathBuf::from(p);
-        if exe.exists() { return Some(exe); }
-    }
-    None
-}
-
 fn main() {
     println!("cargo:rerun-if-changed=app.rc");
     println!("cargo:rerun-if-changed=assets/daozai.ico");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=DAOZAI_BUNDLED_HALO");
+    println!("cargo:rustc-check-cfg=cfg(daozai_bundled_halo)");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    if let Some(path) = env::var_os("DAOZAI_BUNDLED_HALO") {
+        let path = PathBuf::from(path);
+        println!("cargo:rerun-if-changed={}", path.display());
+        fs::copy(path, out_dir.join("daozai-halo.exe")).expect("无法内置电量组件");
+        println!("cargo:rustc-cfg=daozai_bundled_halo");
+    }
     if let Some(rc) = find_rc() {
         let out = out_dir.join("daozai.res");
         let status = Command::new(&rc)
@@ -79,7 +87,7 @@ fn main() {
         .arg("-O").arg("coff")
         .status();
     if !status.map(|s| s.success()).unwrap_or(false) {
-        println!("cargo:warning=windres 编译 app.rc 失败");
+        println!("cargo:warning=rc.exe 编译 app.rc 失败");
         return;
     }
     println!("cargo:rustc-link-arg={}", out.display());
