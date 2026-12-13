@@ -51,6 +51,8 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=DAOZAI_BUNDLED_HALO");
     println!("cargo:rustc-check-cfg=cfg(daozai_bundled_halo)");
+    println!("cargo:rerun-if-env-changed=DAOZAI_BUNDLED_CPU_PROBE");
+    println!("cargo:rustc-check-cfg=cfg(daozai_bundled_cpu_probe)");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -69,6 +71,12 @@ fn main() {
         println!("cargo:rerun-if-changed={}", path.display());
         fs::copy(path, out_dir.join("daozai-halo.exe")).expect("无法内置电量组件");
         println!("cargo:rustc-cfg=daozai_bundled_halo");
+    }
+    if let Some(path) = env::var_os("DAOZAI_BUNDLED_CPU_PROBE") {
+        let path = PathBuf::from(path);
+        println!("cargo:rerun-if-changed={}", path.display());
+        fs::copy(path, out_dir.join("CpuTemperatureProbe.exe")).expect("无法内置 CPU 采集器");
+        println!("cargo:rustc-cfg=daozai_bundled_cpu_probe");
     }
     if let Some(rc) = find_rc() {
         let out = out_dir.join("daozai.res");
