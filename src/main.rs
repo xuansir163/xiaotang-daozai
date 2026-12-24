@@ -12,6 +12,30 @@ use std::time::{Duration, Instant};
 mod diagnostics;
 mod graphics;
 
+/// 轻量诊断：全屏隐藏与消息横幅状态变化时记一行，便于核对全屏游戏时的实际表现。
+#[cfg(windows)]
+fn debug_fullscreen_banner(hidden: bool, game_guard: bool, hidden_now: bool, banner: bool) {
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<(bool, bool, bool, bool, Instant)>> = Mutex::new(None);
+    let now = Instant::now();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let changed = last.as_ref().map_or(true, |(h, g, hn, b, at)| {
+        *h != hidden || *g != game_guard || *hn != hidden_now || *b != banner
+            || at.elapsed() > Duration::from_secs(2)
+    });
+    if !changed { return; }
+    *last = Some((hidden, game_guard, hidden_now, banner, now));
+    let dir = daozai::model::config_dir().join("diagnostics");
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let line = format!("{} hidden={hidden} game_guard={game_guard} hidden_now={hidden_now} banner={banner}\n",
+            chrono::Local::now().format("%H:%M:%S"));
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("fullscreen-debug.log")) {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+}
+
 struct Shell {
     app: App,
     #[cfg(all(windows, feature = "sdk-js"))]
@@ -1118,7 +1142,10 @@ impl eframe::App for Shell {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Color32::TRANSPARENT))
             .show(ctx, |ui| {
-                if hidden_now { ui.set_opacity(0.0); }
+                // 全屏隐藏时通常把整块 UI 变透明；但消息横幅正是通过同一个 ui.painter() 绘制的，
+                // 若一并设成 0 透明度，横幅也会看不见。此时窗口区域已被裁剪到只剩横幅那一条，
+                // 常驻条在横幅态下也不绘制，所以有横幅时保持正常不透明度即可。
+                if hidden_now && !self.app.fullscreen_banner_visible(&env) { ui.set_opacity(0.0); }
                 // 左右停靠时画布是竖向的 SIDE_W × SIDE_H。
                 #[cfg(windows)]
                 let width = self.horizontal_width;
@@ -1153,6 +1180,8 @@ impl eframe::App for Shell {
         // 换屏淡出和全屏隐藏共用空区域，换屏期间不开放触摸唤醒区。
         #[cfg(windows)]
         let hidden_now = hidden_now || out.handoff_hidden;
+        #[cfg(windows)]
+        debug_fullscreen_banner(self.hidden, game_guard, hidden_now, out.fullscreen_notice.is_some());
         #[cfg(windows)]
         // 页面自己驱动的动画（天气日出日落、性能详情、翻页后的页面缓动）靠 egui 立即重绘推进，
         // 兼容渲染下也按交互帧交付。插件状态页已经在 FrameOut 标记画布动画，截图回调的重绘只负责交付。

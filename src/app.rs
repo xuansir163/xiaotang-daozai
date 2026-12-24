@@ -2911,7 +2911,7 @@ impl App {
     /// 全屏隐藏期间是否真的有一条可见的消息横幅。
     /// 横幅是全屏时唯一露出的部分，也是唯一允许交互的部分（「查看 / 关闭」要能点），
     /// 所以「要不要禁用整块 UI」和「要不要露出横幅区域」必须用同一个判定，避免两者不同步。
-    pub(crate) fn fullscreen_banner_visible(&self, env:&Env)->bool {
+    pub fn fullscreen_banner_visible(&self, env:&Env)->bool {
         env.fullscreen_hidden && self.settings.fullscreen_message_popup
             && self.settings.notifications && !self.open && !self.compact_notices()
             && self.notice.as_ref().is_some_and(|a|a.is_message_notice())
