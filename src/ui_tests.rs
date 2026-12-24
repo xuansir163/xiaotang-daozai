@@ -7681,10 +7681,11 @@ fn todo_reminder_sort_is_stable_and_keeps_repeating_tasks_on_the_current_day() {
     h.app.todos.items[6].repeat=1;
     h.app.todos.items[7].toggle(today);
     let before=h.app.todos.serialize();
-    // 本地定制：重复待办不在今天时沉底；清单页「只显示当天」另由 pages.rs 的 belongs_to 过滤。
-    assert_eq!(h.app.todo_order(today),vec![0,1,2,3,4,5,6,7]);
+    // 本地定制：清单页只显示当天待办，非当天条目在 display_order 里沉底（仍保持相对顺序）。
+    assert_eq!(h.app.todo_order(today),vec![0,2,3,4,1,5,6,7]);
     h.app.settings.todo_sort_by_due=true;
-    assert_eq!(h.app.todo_order(today),vec![5,2,4,3,1,0,6,7]);
+    // 本地定制：scheduled_on 还要求 belongs_to(今天)，非当天条目统一沉底。
+    assert_eq!(h.app.todo_order(today),vec![2,4,3,0,1,5,6,7]);
     assert_eq!(h.app.todos.serialize(),before);
 }
 

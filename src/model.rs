@@ -1209,10 +1209,10 @@ impl TodoItem {
         }
     }
 
-    /// 这一天是否「要做」：一次性待办每天都显示；重复待办只在选中的星期几显示；已取消不算。
-    /// 进度统计、提醒和办公工作台都用它；清单页「只显示当天」由 pages.rs 的 belongs_to 单独过滤。
+    /// 这一天是否「要做」：落在当天日程里且没被取消。进度统计、提醒、排序都用它。
+    /// 本地定制：一次性待办只在截止日当天显示，非当天不进统计（清单页又用 belongs_to 保留已取消条目）。
     pub fn scheduled_on(&self, today: &str) -> bool {
-        !self.cancelled && (!self.is_repeating() || weekday_bit(today).is_some_and(|bit| self.repeat & bit != 0))
+        !self.cancelled && self.belongs_to(today)
     }
 
     /// 今天是否已完成：重复待办第二天自动变回未完成；已取消不算完成。
@@ -1959,10 +1959,9 @@ mod tests {
         assert!(!w.reminder_due("2026-11-03 10:00"), "不在选中的星期几不提醒");
         let o = &loaded.items[1];
         assert_eq!((o.repeat, o.reminded, o.done_on.as_deref()), (0, true, Some("2026-11-01")));
-        assert!(o.done_for("2026-11-09") && o.scheduled_on("2026-11-01") && o.scheduled_on("2026-11-03"));
-        assert!(o.belongs_to("2026-11-01") && !o.belongs_to("2026-11-03"), "清单页按日期归属过滤仍由 belongs_to 承担");
-        assert_eq!(loaded.progress("2026-11-03"), (1, 1));
-        assert_eq!(loaded.progress("2026-11-04"), (1, 2));
+        assert!(o.done_for("2026-11-09") && o.scheduled_on("2026-11-01") && !o.scheduled_on("2026-11-03"));
+        assert_eq!(loaded.progress("2026-11-03"), (0, 0));
+        assert_eq!(loaded.progress("2026-11-04"), (0, 1));
         assert_eq!(loaded.display_order("2026-11-03"), vec![0, 1],"已完成事项应排在其他日期的未完成事项后面");
         assert_eq!(repeat_label(REPEAT_WORKDAYS), "工作日");
         assert_eq!(repeat_label(0b101_0101), "每周一、三、五、日");
