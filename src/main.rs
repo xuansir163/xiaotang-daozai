@@ -1311,7 +1311,10 @@ impl eframe::App for Shell {
                 out.resident_clip.as_deref().filter(|_| !hidden_now),
             );
             // 游戏防误触时保持窗口区域为空，触摸唤醒区即使返回 HTTRANSPARENT 也会挡住其他进程的点击。
-            let touch_only = !game_guard && !out.handoff_hidden && (hidden_now || out.click_through && out.notice_hit.is_none());
+            // 全屏消息横幅露出时必须让出命中区：否则 set_touch_region 会把 hit 覆盖成岛体本体、
+            // 并置 TOUCH_WAKE_ONLY 让鼠标全穿透，横幅的「查看 / 关闭」就点不动了。
+            let banner_visible = out.fullscreen_notice.is_some();
+            let touch_only = !game_guard && !banner_visible && !out.handoff_hidden && (hidden_now || out.click_through && out.notice_hit.is_none());
             let watch_blank = !hidden_now && self.app.touch_blank_watch_active();
             let has_touch = (touch_only || watch_blank) && !env.screen_locked && unsafe {
                 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_MAXIMUMTOUCHES};
