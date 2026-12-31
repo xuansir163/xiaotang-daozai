@@ -112,19 +112,37 @@ fn env_dir(key: &str) -> PathBuf {
     PathBuf::from(std::env::var(key).unwrap_or_else(|_| ".".into()))
 }
 
+#[cfg(all(windows, feature="sdk-js"))]
+pub fn plugin_trial_digest() -> Option<&'static str> {
+    if option_env!("DAOZAI_TEST_BUILD") != Some("1") { return None; }
+    let digest = option_env!("DAOZAI_TEST_MARKET_SHA256")
+        .unwrap_or(include_str!("../spike/trial_catalog.sha256")).trim();
+    (digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())).then_some(digest)
+}
+
+#[cfg(all(windows, feature="sdk-js"))]
+pub fn plugin_trial() -> bool {
+    static ACTIVE:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+    *ACTIVE.get_or_init(|| plugin_trial_digest().is_some()
+        && std::env::args_os().any(|arg| arg=="--plugin-trial"))
+}
+
 pub fn config_dir() -> PathBuf {
-    if let Ok(root) = std::env::var("DAOZAI_DATA_DIR") {
-        return PathBuf::from(root);
-    }
-    if cfg!(test) {
+    let root = if let Ok(root) = std::env::var("DAOZAI_DATA_DIR") {
+        PathBuf::from(root)
+    } else if cfg!(test) {
         // 单元测试进程绝不能落到真实用户数据目录：并行测试共享环境变量，
         // 只要有测试没设 DAOZAI_DATA_DIR，就会把真实 ai-quota.json / todo.txt 覆盖成默认值。
         let dir = std::env::temp_dir()
             .join(format!("daozai-test-data-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
-        return dir;
-    }
-    env_dir("APPDATA").join("Daozai")
+        dir
+    } else {
+        env_dir("APPDATA").join("Daozai")
+    };
+    #[cfg(all(windows, feature="sdk-js"))]
+    if plugin_trial(){return root.join("plugin-trial");}
+    root
 }
 
 fn read_kv(path: &Path) -> Vec<(String, String)> {

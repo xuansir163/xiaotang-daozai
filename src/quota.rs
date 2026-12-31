@@ -425,7 +425,14 @@ impl Account {
 impl Snapshot {
     pub(crate) fn antigravity_windows(&self) -> Vec<&Window> {
         let mut all: Vec<_> = self.windows.iter().chain(&self.extra).collect();
-        all.sort_by(|a,b| a.remaining.total_cmp(&b.remaining)
+        // 常驻双环优先保留 Gemini 的两个周期，其他额度仍按紧迫程度排列。
+        let priority=|w:&Window|match (w.label.starts_with("Gemini "),w.seconds) {
+            (true,Some(18000))=>0,
+            (true,Some(604800))=>1,
+            _=>2,
+        };
+        all.sort_by(|a,b| priority(a).cmp(&priority(b))
+            .then_with(|| a.remaining.total_cmp(&b.remaining))
             .then_with(|| a.seconds.unwrap_or(i64::MAX).cmp(&b.seconds.unwrap_or(i64::MAX))));
         all
     }
@@ -949,6 +956,20 @@ fn fetch_subscription_at(agent:&ureq::Agent,account:&Account,url:&str)->Result<S
         {"id":"WorkBuddy-abc","provider":"WorkBuddy","alias":"W","slot":"abc","enabled":true,"pinned":true},
         {"id":"Gemini-def","provider":"Gemini","alias":"G","source":null,"slot":"def"}
     ]});let c=Config::from_json(&v);assert_eq!(c.accounts.len(),2,"缺少或为 null 的 source 不能把已登录账号丢掉");assert_eq!(c.accounts[0].source,PathBuf::new());assert_eq!(c.accounts[1].source,PathBuf::new());}
+    #[test]
+    fn antigravity_rings_prefer_gemini_but_keep_other_pools_available() {
+        let window=|label:&str,seconds,remaining|Window{label:label.into(),seconds:Some(seconds),remaining,reset:None,amount:None};
+        let mut snapshot=Snapshot{
+            windows:vec![window("Claude/GPT 本周",604800,5.0),window("Claude/GPT 5 小时",18000,8.0)],
+            extra:vec![window("Gemini 本周",604800,60.0),window("Gemini 5 小时",18000,95.0)],
+            antigravity:Some(antigravity::Details::default()),..Default::default()
+        };
+        let ring_values=|s:&Snapshot|s.rings().iter().map(|w|w.remaining).collect::<Vec<_>>();
+        assert_eq!(ring_values(&snapshot),[95.0,60.0]);
+        assert_eq!(snapshot.antigravity_windows().len(),4);
+        snapshot.extra.clear();
+        assert_eq!(ring_values(&snapshot),[5.0,8.0]);
+    }
     #[test]
     fn relay_icon_preferences_are_per_account_and_compatible_with_old_config() {
         let legacy=json!({"accounts":[
