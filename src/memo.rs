@@ -40,8 +40,8 @@ const CARD_Y: f32 = 34.0;
 const SIDEBAR_W: f32 = 108.0;
 const CONTENT_X: f32 = 130.0;
 const CONTENT_W: f32 = 265.0;
-const THUMB_W: f32 = 76.0;
-const THUMB_H: f32 = 60.0;
+const THUMB_W: f32 = 70.0;
+const THUMB_H: f32 = 56.0;
 
 /// 备忘页正文区域（页面本地坐标），滚轮落在这里时只滚动正文、不翻页。
 pub(crate) const MEMO_AREA: Rect = Rect::from_min_max(Pos2::new(CARD_X, CARD_Y), Pos2::new(407.0, CARD_Y + MEMO_CARD_H));
@@ -69,7 +69,7 @@ pub struct Memo {
     dir: Option<PathBuf>,
     textures: HashMap<String, egui::TextureHandle>,
     paste_held: bool,
-    img_page: usize,
+    pub(crate) img_page: usize,
     /// 下一帧放下正文输入框的焦点（Esc / 取消编辑时置位）。
     blur: bool,
     /// 下一帧请求正文输入框获得焦点（新建备忘 / 全局快捷键呼出时置位）。
@@ -617,7 +617,7 @@ impl App {
             let start = self.memo.img_page * THUMBS;
             let shown: Vec<String> = images.iter().skip(start).take(THUMBS).cloned().collect();
             for (slot, name) in shown.iter().enumerate() {
-                let (x, y) = (CONTENT_X + slot as f32 * (THUMB_W + 7.0), 42.0);
+                let (x, y) = (CONTENT_X + slot as f32 * (THUMB_W + 6.0), 42.0);
                 c.fill(x, y, THUMB_W, THUMB_H, 8.0, Color32::from_white_alpha(16));
                 if let Some(texture) = texture_for(c.ui.ctx(), &mut self.memo.textures, &dir, name) {
                     let dim = texture.size_vec2();
@@ -649,16 +649,17 @@ impl App {
             }
             if pages > 1 {
                 // 右侧翻页：‹ 1/2 ›
-                let prev = c.hit(376.0, 44.0, 24.0, 24.0, "memo-page-prev").on_hover_text(crate::tr!("前面的截图", "Previous screenshots"));
-                let next = c.hit(376.0, 78.0, 24.0, 24.0, "memo-page-next").on_hover_text(crate::tr!("后面的截图", "More screenshots"));
+                // 缩略图翻页控件留在右翻页箭头（x≥385）左侧，避免点击被翻页箭头抢走。
+                let prev = c.hit(356.0, 44.0, 24.0, 24.0, "memo-page-prev").on_hover_text(crate::tr!("前面的截图", "Previous screenshots"));
+                let next = c.hit(356.0, 78.0, 24.0, 24.0, "memo-page-next").on_hover_text(crate::tr!("后面的截图", "More screenshots"));
                 let can_prev = self.memo.img_page > 0;
                 let can_next = self.memo.img_page + 1 < pages;
                 let ph = c.hover_t(&prev).0;
                 let nh = c.hover_t(&next).0;
                 let ink = |on: bool, hover: f32| if on { paint::mix(theme::GRAY, theme::WHITE, hover) } else { Color32::from_gray(80) };
-                c.centered_text(388.0, 56.0, "‹", 16.0, W::Bold, ink(can_prev, ph), H::Center);
-                c.centered_text(388.0, 88.0, "›", 16.0, W::Bold, ink(can_next, nh), H::Center);
-                c.centered_text(388.0, 72.0, &format!("{}/{}", self.memo.img_page + 1, pages), 9.5, W::Regular, theme::GRAY, H::Center);
+                c.centered_text(368.0, 56.0, "‹", 16.0, W::Bold, ink(can_prev, ph), H::Center);
+                c.centered_text(368.0, 88.0, "›", 16.0, W::Bold, ink(can_next, nh), H::Center);
+                c.centered_text(368.0, 72.0, &format!("{}/{}", self.memo.img_page + 1, pages), 9.5, W::Regular, theme::GRAY, H::Center);
                 if prev.clicked() && can_prev { page_step -= 1; }
                 if next.clicked() && can_next { page_step += 1; }
             }

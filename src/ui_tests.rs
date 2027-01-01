@@ -10293,7 +10293,7 @@ fn memo_page_manages_multiple_notes_and_opens_images(){
     assert_eq!(h.app.memo.images(),[first_image.clone()]);
     let expected_path=h.app.memo.image_path(&first_image);
     h.cmds.clear();
-    h.click(H::local(168.0,72.0));
+    h.click(H::local(165.0,70.0));
     assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Open(path) if *path==expected_path)),"点击缩略图应打开图片查看器");
     h.hover(H::local(300.0,200.0),0.2);
 
@@ -10333,6 +10333,27 @@ fn memo_page_manages_multiple_notes_and_opens_images(){
     h.hover(H::local(300.0,60.0),1.0);
     assert_eq!(h.app.memo.notes.len(),1);
     assert_eq!(h.app.memo.text(),"第二个备忘");
+}
+
+#[test]
+fn memo_image_pager_turns_pages_without_triggering_page_navigation(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.show_page(crate::app::MEMO_PAGE);
+    h.hover(H::local(300.0,60.0),1.0);
+    let image=image::RgbaImage::from_pixel(6,4,image::Rgba([30,90,150,255]));
+    for _ in 0..4 { h.app.memo.add_image(&image,h.t).unwrap(); }
+    h.frame(vec![]);
+    assert_eq!(h.app.memo.images().len(),4);
+    assert_eq!(h.app.memo.img_page,1,"新贴的图应翻到最后一页");
+    h.click(H::local(368.0,56.0));
+    h.hover(H::local(300.0,120.0),0.2);
+    assert_eq!(h.app.memo.img_page,0,"点缩略图上一页应只翻缩略图");
+    assert_eq!(h.app.page(),crate::app::MEMO_PAGE,"翻缩略图不能触发页面切换");
+    h.click(H::local(368.0,88.0));
+    h.hover(H::local(300.0,120.0),0.2);
+    assert_eq!(h.app.memo.img_page,1,"点缩略图下一页应翻到第二页");
+    assert_eq!(h.app.page(),crate::app::MEMO_PAGE);
 }
 
 #[test]
