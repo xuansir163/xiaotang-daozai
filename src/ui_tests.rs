@@ -10293,12 +10293,12 @@ fn memo_page_manages_multiple_notes_and_opens_images(){
     assert_eq!(h.app.memo.images(),[first_image.clone()]);
     let expected_path=h.app.memo.image_path(&first_image);
     h.cmds.clear();
-    h.click(H::local(162.0,72.0));
+    h.click(H::local(168.0,72.0));
     assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Open(path) if *path==expected_path)),"点击缩略图应打开图片查看器");
     h.hover(H::local(300.0,200.0),0.2);
 
     // 新建第二条：条数增加、自动切到新的一条，并直接把焦点放进正文
-    h.click(H::local(240.0,18.0));
+    h.click(H::local(43.0,205.0));
     h.hover(H::local(300.0,120.0),0.3);
     assert_eq!(h.app.memo.notes.len(),2);
     assert_eq!(h.app.memo.active,1);
@@ -10315,11 +10315,11 @@ fn memo_page_manages_multiple_notes_and_opens_images(){
     assert_eq!(h.app.memo.images(),[first_image.clone()]);
 
     // 删除第一条需要二次确认；删除后图片文件一起清理，第二条还在
-    h.click(H::local(329.0,18.0));
+    h.click(H::local(94.0,205.0));
     h.hover(H::local(300.0,200.0),0.2);
     assert_eq!(h.app.memo.notes.len(),2,"第一次点删除只进入确认");
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="确认")));
-    h.click(H::local(329.0,18.0));
+    h.click(H::local(94.0,205.0));
     h.hover(H::local(300.0,200.0),0.3);
     assert_eq!(h.app.memo.notes.len(),1);
     assert_eq!(h.app.memo.text(),"第二个备忘");

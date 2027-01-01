@@ -37,16 +37,16 @@ const MEMO_CARD_H: f32 = MEMO_H - 44.0;
 
 const CARD_X: f32 = 12.0;
 const CARD_Y: f32 = 34.0;
-const SIDEBAR_W: f32 = 100.0;
-const CONTENT_X: f32 = 122.0;
-const CONTENT_W: f32 = 273.0;
-const THUMB_W: f32 = 80.0;
+const SIDEBAR_W: f32 = 108.0;
+const CONTENT_X: f32 = 130.0;
+const CONTENT_W: f32 = 265.0;
+const THUMB_W: f32 = 76.0;
 const THUMB_H: f32 = 60.0;
 
 /// 备忘页正文区域（页面本地坐标），滚轮落在这里时只滚动正文、不翻页。
 pub(crate) const MEMO_AREA: Rect = Rect::from_min_max(Pos2::new(CARD_X, CARD_Y), Pos2::new(407.0, CARD_Y + MEMO_CARD_H));
 /// 左侧备忘列表区域，滚轮在这里滚动列表。
-pub(crate) const LIST_AREA: Rect = Rect::from_min_max(Pos2::new(12.0, 52.0), Pos2::new(112.0, CARD_Y + MEMO_CARD_H));
+pub(crate) const LIST_AREA: Rect = Rect::from_min_max(Pos2::new(12.0, 52.0), Pos2::new(120.0, CARD_Y + MEMO_CARD_H));
 
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct MemoNote {
@@ -556,18 +556,10 @@ impl App {
         let confirming = self.memo.delete_confirm.is_some_and(|at| now - at < CONFIRM_DELETE);
         if !confirming { self.memo.delete_confirm = None; }
         let glassy = self.glassy();
-        let (new_btn, new_face) = header_pill(header, glassy, false, 220.0, 40.0, "memo-new", theme::BTN, theme::BTN_HOVER);
-        new_face.centered_text(240.0, 19.0, crate::tr!("新建", "New"), size::SMALL, W::Regular, theme::WHITE, H::Center);
-        let new_clicked = new_btn.on_hover_text(crate::tr!("新建一条空白备忘", "Add a blank note")).clicked();
-
-        let (paste_btn, paste_face) = header_pill(header, glassy, false, 264.0, 40.0, "memo-paste", theme::BTN, theme::BTN_HOVER);
-        paste_face.centered_text(284.0, 19.0, crate::tr!("贴图", "Paste"), size::SMALL, W::Regular, theme::WHITE, H::Center);
+        // 标题栏只放「贴图」，避开中间的日期时钟、右侧音乐快捷按钮和齿轮。
+        let (paste_btn, paste_face) = header_pill(header, glassy, false, 310.0, 40.0, "memo-paste", theme::BTN, theme::BTN_HOVER);
+        paste_face.centered_text(330.0, 19.0, crate::tr!("贴图", "Paste"), size::SMALL, W::Regular, theme::WHITE, H::Center);
         let mut paste_clicked = paste_btn.on_hover_text(crate::tr!("粘贴剪贴板里的截图（也可以按 Ctrl+V）", "Paste a screenshot from the clipboard (or press Ctrl+V)")).clicked();
-
-        let (del_base, del_hover) = if confirming { (Color32::from_rgb(120, 28, 36), Color32::from_rgb(150, 34, 44)) } else { (theme::BTN, theme::BTN_HOVER) };
-        let (del_btn, del_face) = header_pill(header, glassy, confirming, 308.0, 42.0, "memo-delete", del_base, del_hover);
-        del_face.centered_text(329.0, 19.0, if confirming { crate::tr!("确认", "Sure") } else { crate::tr!("删除", "Delete") }, size::SMALL, W::Regular, theme::WHITE, H::Center);
-        let del_clicked = del_btn.on_hover_text(if confirming { crate::tr!("再点一次删除这条备忘", "Click again to delete this note") } else { crate::tr!("删除当前这条备忘（图片也会一起移除）", "Delete this note and its screenshots") }).clicked();
 
         // ---------- 正文底板与左侧列表
         if glassy {
@@ -587,19 +579,28 @@ impl App {
             let index = first + row;
             let y = 56.0 + row as f32 * 26.0;
             let is_active = index == active;
-            let hit = c.hit(17.0, y, 90.0, 24.0, ("memo-note", index));
+            let hit = c.hit(17.0, y, 98.0, 24.0, ("memo-note", index));
             let (hover, _) = c.hover_t(&hit);
             if is_active {
-                c.fill(17.0, y, 90.0, 24.0, 6.0, Color32::from_white_alpha(34));
+                c.fill(17.0, y, 98.0, 24.0, 6.0, Color32::from_white_alpha(34));
             } else if hover > 0.01 {
-                c.fill(17.0, y, 90.0, 24.0, 6.0, Color32::from_white_alpha((18.0 * hover) as u8));
+                c.fill(17.0, y, 98.0, 24.0, 6.0, Color32::from_white_alpha((18.0 * hover) as u8));
             }
             let note = &self.memo.notes[index];
-            let label = c.fit(&format!("{}. {}", index + 1, note_snippet(note)), 10.5, W::Regular, 78.0);
+            let label = c.fit(&format!("{}. {}", index + 1, note_snippet(note)), 10.5, W::Regular, 86.0);
             let ink = if is_active { theme::WHITE } else { paint::mix(Color32::from_gray(150), theme::WHITE, hover) };
             c.centered_text(24.0, y + 12.0, &label, 10.5, W::Regular, ink, H::Left);
             if hit.clicked() { select = Some(index); }
         }
+
+        // 列表底部的新建 / 删除（两步确认）按钮，避开标题栏的日期、音乐与设置按钮。
+        let (new_btn, new_face) = capsule(c, 17.0, 194.0, 52.0, 22.0, "memo-new", theme::BTN, theme::BTN_HOVER);
+        new_face.centered_text(43.0, 205.0, crate::tr!("新建", "New"), 10.5, W::Regular, theme::WHITE, H::Center);
+        let new_clicked = new_btn.on_hover_text(crate::tr!("新建一条空白备忘", "Add a blank note")).clicked();
+        let (del_base, del_hover) = if confirming { (Color32::from_rgb(120, 28, 36), Color32::from_rgb(150, 34, 44)) } else { (theme::BTN, theme::BTN_HOVER) };
+        let (del_btn, del_face) = capsule(c, 73.0, 194.0, 42.0, 22.0, "memo-delete", del_base, del_hover);
+        del_face.centered_text(94.0, 205.0, if confirming { crate::tr!("确认", "Sure") } else { crate::tr!("删除", "Delete") }, 10.5, W::Regular, theme::WHITE, H::Center);
+        let del_clicked = del_btn.on_hover_text(if confirming { crate::tr!("再点一次删除这条备忘", "Click again to delete this note") } else { crate::tr!("删除当前这条备忘（图片也会一起移除）", "Delete this note and its screenshots") }).clicked();
 
         // ---------- 当前备忘的截图缩略图
         let dir = self.memo.dir.clone().unwrap_or_else(image_dir);
@@ -648,16 +649,16 @@ impl App {
             }
             if pages > 1 {
                 // 右侧翻页：‹ 1/2 ›
-                let prev = c.hit(378.0, 44.0, 24.0, 24.0, "memo-page-prev").on_hover_text(crate::tr!("前面的截图", "Previous screenshots"));
-                let next = c.hit(378.0, 78.0, 24.0, 24.0, "memo-page-next").on_hover_text(crate::tr!("后面的截图", "More screenshots"));
+                let prev = c.hit(376.0, 44.0, 24.0, 24.0, "memo-page-prev").on_hover_text(crate::tr!("前面的截图", "Previous screenshots"));
+                let next = c.hit(376.0, 78.0, 24.0, 24.0, "memo-page-next").on_hover_text(crate::tr!("后面的截图", "More screenshots"));
                 let can_prev = self.memo.img_page > 0;
                 let can_next = self.memo.img_page + 1 < pages;
                 let ph = c.hover_t(&prev).0;
                 let nh = c.hover_t(&next).0;
                 let ink = |on: bool, hover: f32| if on { paint::mix(theme::GRAY, theme::WHITE, hover) } else { Color32::from_gray(80) };
-                c.centered_text(390.0, 56.0, "‹", 16.0, W::Bold, ink(can_prev, ph), H::Center);
-                c.centered_text(390.0, 88.0, "›", 16.0, W::Bold, ink(can_next, nh), H::Center);
-                c.centered_text(390.0, 72.0, &format!("{}/{}", self.memo.img_page + 1, pages), 9.5, W::Regular, theme::GRAY, H::Center);
+                c.centered_text(388.0, 56.0, "‹", 16.0, W::Bold, ink(can_prev, ph), H::Center);
+                c.centered_text(388.0, 88.0, "›", 16.0, W::Bold, ink(can_next, nh), H::Center);
+                c.centered_text(388.0, 72.0, &format!("{}/{}", self.memo.img_page + 1, pages), 9.5, W::Regular, theme::GRAY, H::Center);
                 if prev.clicked() && can_prev { page_step -= 1; }
                 if next.clicked() && can_next { page_step += 1; }
             }
