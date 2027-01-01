@@ -2,7 +2,8 @@
 //!
 //! - 内容保存在本机 `memo.json`，图片放在同目录的 `memo/` 下，不联网。
 //! - 文字停顿片刻自动保存；贴图、删图、切条、退出前立即保存。
-//! - 左侧是备忘列表（按条数管理），点击缩略图用系统图片查看器看大图。
+//! - 左侧是备忘列表（按条数管理），点击缩略图在岛仔自己的看图窗口里看大图
+//!   （滚轮缩放、拖动平移、左右键切换同一条备忘的其他截图、Esc 关闭）。
 //! - 截图可以「存置物架」：另存一份放进置物架，之后删除备忘或该条备忘不影响它。
 //! - 剪贴板里只有图片时 egui 不会产生按键事件，所以页面打开期间定时查看 Ctrl+V。
 
@@ -27,6 +28,11 @@ pub const DEFAULT_MEMO_HOTKEY: &str = "Ctrl+Alt+N";
 const THUMBS: usize = 3;
 /// 左侧列表一屏显示几条备忘。
 pub(crate) const LIST_ROWS: usize = 5;
+/// 内置看图窗口的缩放范围（每个图片像素对应的界面点数）。
+const VIEWER_MIN_SCALE: f32 = 0.05;
+const VIEWER_MAX_SCALE: f32 = 32.0;
+/// 看图窗口里图片最大加载边长，避免超大截图占用过多显存。
+const VIEWER_MAX_SIDE: u32 = 4096;
 /// 文字改动后多久自动落盘（秒）。
 const SAVE_DELAY: f64 = 0.6;
 /// 页面打开时多久检查一次「按下 Ctrl+V」（秒）。
@@ -47,6 +53,69 @@ const THUMB_H: f32 = 56.0;
 pub(crate) const MEMO_AREA: Rect = Rect::from_min_max(Pos2::new(CARD_X, CARD_Y), Pos2::new(407.0, CARD_Y + MEMO_CARD_H));
 /// 左侧备忘列表区域，滚轮在这里滚动列表。
 pub(crate) const LIST_AREA: Rect = Rect::from_min_max(Pos2::new(12.0, 52.0), Pos2::new(120.0, CARD_Y + MEMO_CARD_H));
+
+/// 内置看图窗口的状态：打开的是某条备忘里的第几张截图。
+pub(crate) struct ImageViewer {
+    /// 打开时所属备忘的图片列表快照。
+    pub(crate) names: Vec<String>,
+    /// 当前显示第几张。
+    pub(crate) index: usize,
+    /// `None` 表示适应窗口；`Some(s)` 表示图片每个像素显示成 `s` 个界面点。
+    pub(crate) scale: Option<f32>,
+    /// 相对居中位置的平移量。
+    pub(crate) pan: Vec2,
+    /// 首帧请求聚焦并让窗口居中。
+    focus: bool,
+    /// 当前已加载的大图贴图（按图片名缓存）。
+    texture: Option<(String, egui::TextureHandle, Vec2)>,
+}
+
+impl ImageViewer {
+    fn new(names: Vec<String>, index: usize) -> Self {
+        Self { names, index, scale: None, pan: Vec2::ZERO, focus: true, texture: None }
+    }
+
+    pub(crate) fn current_name(&self) -> &str {
+        self.names.get(self.index).map(String::as_str).unwrap_or("")
+    }
+
+    /// 切换到相邻的一张，越界时停在边上。
+    pub(crate) fn step(&mut self, step: i32) {
+        let last = self.names.len().saturating_sub(1) as i32;
+        let next = (self.index as i32 + step).clamp(0, last) as usize;
+        if next == self.index { return; }
+        self.index = next;
+        self.scale = None;
+        self.pan = Vec2::ZERO;
+        self.texture = None;
+    }
+
+    fn fit(&mut self) {
+        self.scale = None;
+        self.pan = Vec2::ZERO;
+    }
+
+    fn actual(&mut self) {
+        self.scale = Some(1.0);
+        self.pan = Vec2::ZERO;
+    }
+
+    /// 以 `anchor` 为中心缩放，保持指针下的图片位置不动。
+    fn zoom_around(&mut self, factor: f32, fit: f32, anchor: Pos2, center: Pos2) {
+        let current = self.scale.unwrap_or(fit).max(0.01);
+        let next = (current * factor).clamp(VIEWER_MIN_SCALE, VIEWER_MAX_SCALE);
+        if (next - current).abs() < 0.0001 { return; }
+        let offset = anchor - (center + self.pan);
+        self.pan += offset * (1.0 - next / current);
+        self.scale = Some(next);
+    }
+
+    /// 图片放大后不允许拖出空白边；图片比窗口小时强制居中。
+    fn clamp_pan(&mut self, scaled: Vec2, view: Vec2) {
+        let max = Vec2::new(((scaled.x - view.x) / 2.0).max(0.0), ((scaled.y - view.y) / 2.0).max(0.0));
+        self.pan = Vec2::new(self.pan.x.clamp(-max.x, max.x), self.pan.y.clamp(-max.y, max.y));
+    }
+}
 
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct MemoNote {
@@ -76,6 +145,8 @@ pub struct Memo {
     focus_input: bool,
     /// 点了一次「删除」，等待二次确认的时间。
     delete_confirm: Option<f64>,
+    /// 内置看图窗口（点缩略图打开）。
+    pub(crate) viewer: Option<ImageViewer>,
 }
 
 impl Default for Memo {
@@ -95,6 +166,7 @@ impl Default for Memo {
             blur: false,
             focus_input: false,
             delete_confirm: None,
+            viewer: None,
         }
     }
 }
@@ -245,6 +317,7 @@ impl Memo {
         self.img_page = 0;
         self.input_focused = false;
         self.blur = true;
+        self.viewer = None;
         self.drop_unused_images(&removed.images);
         self.reveal_active();
         self.save();
@@ -313,11 +386,23 @@ impl Memo {
             let pages = self.notes[note_index].images.len().div_ceil(THUMBS);
             self.img_page = self.img_page.min(pages.saturating_sub(1));
         }
+        if self.viewer.as_ref().is_some_and(|viewer| viewer.names.iter().any(|item| item == name)) {
+            self.viewer = None;
+        }
         if !self.notes.iter().any(|note| note.images.iter().any(|item| item == name)) {
             if let Some(dir) = &self.dir { let _ = std::fs::remove_file(dir.join(name)); }
             self.textures.remove(name);
         }
         self.save();
+    }
+
+    /// 在岛仔内置的看图窗口里打开当前备忘的某张截图。找不到这张图时返回 false。
+    pub(crate) fn open_image_viewer(&mut self, name: &str) -> bool {
+        self.ensure_note();
+        let note = &self.notes[self.active];
+        let Some(index) = note.images.iter().position(|item| item == name) else { return false; };
+        self.viewer = Some(ImageViewer::new(note.images.clone(), index));
+        true
     }
 }
 
@@ -546,7 +631,7 @@ impl App {
         self.memo.request_input_focus();
     }
 
-    pub(crate) fn page_memo(&mut self, c: &Card, header: &Card, _env: &Env, cmds: &mut Vec<Cmd>) {
+    pub(crate) fn page_memo(&mut self, c: &Card, header: &Card, _env: &Env, _cmds: &mut Vec<Cmd>) {
         let now = self.t;
         self.memo.ensure_note();
         let count = self.memo.notes.len();
@@ -610,7 +695,7 @@ impl App {
         self.memo.img_page = self.memo.img_page.min(pages - 1);
         let mut to_shelf: Option<String> = None;
         let mut remove: Option<String> = None;
-        let mut open_image: Option<PathBuf> = None;
+        let mut open_image: Option<String> = None;
         let mut page_step: i32 = 0;
 
         if img_count > 0 {
@@ -645,7 +730,7 @@ impl App {
                 }
                 if del.clicked() { remove = Some(name.clone()); }
                 else if clicked_shelf { to_shelf = Some(name.clone()); }
-                else if tile.clicked() { open_image = Some(self.memo.image_path(name)); }
+                else if tile.clicked() { open_image = Some(name.clone()); }
             }
             if pages > 1 {
                 // 右侧翻页：‹ 1/2 ›
@@ -705,9 +790,12 @@ impl App {
             }
         }
         if let Some(name) = remove { self.memo.remove_image(&name); }
-        if let Some(path) = open_image {
-            if path.exists() { cmds.push(Cmd::Open(path)); }
-            else { self.say(crate::tr!("图片文件已不存在", "The image file is missing")); }
+        if let Some(name) = open_image {
+            if !self.memo.image_path(&name).exists() {
+                self.say(crate::tr!("图片文件已不存在", "The image file is missing"));
+            } else if !self.memo.open_image_viewer(&name) {
+                self.say(crate::tr!("图片文件已不存在", "The image file is missing"));
+            }
         }
         if page_step != 0 {
             let pages = self.memo.notes[self.memo.active].images.len().div_ceil(THUMBS).max(1);
@@ -770,6 +858,177 @@ impl App {
             self.memo.blur();
             self.memo.paste_held = false;
         }
+    }
+}
+
+// ---------------------------------------------------------------- 内置看图窗口
+
+/// 加载查看大图用的贴图（最多缩到 4096 边长，避免超大截图撑爆显存）。
+fn viewer_texture(ctx: &egui::Context, path: &Path, name: &str) -> Option<(String, egui::TextureHandle, Vec2)> {
+    let mut image = image::open(path).ok()?.to_rgba8();
+    let (width, height) = image.dimensions();
+    if width.max(height) > VIEWER_MAX_SIDE {
+        let k = VIEWER_MAX_SIDE as f32 / width.max(height) as f32;
+        image = image::imageops::resize(&image,
+            ((width as f32 * k).round() as u32).max(1), ((height as f32 * k).round() as u32).max(1),
+            image::imageops::FilterType::Triangle);
+    }
+    let size = Vec2::new(image.width() as f32, image.height() as f32);
+    let color = egui::ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw());
+    let texture = ctx.load_texture(format!("memo-viewer:{name}"), color, egui::TextureOptions::LINEAR);
+    Some((name.to_owned(), texture, size))
+}
+
+impl App {
+    /// 岛仔自己内置的看图窗口：点备忘录缩略图后打开，不依赖系统图片查看器。
+    pub fn memo_viewer_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut viewer) = self.memo.viewer.take() else { return; };
+        let dir = self.memo.dir.clone().unwrap_or_else(image_dir);
+        let mut keep = true;
+        let mut external: Option<PathBuf> = None;
+        let id = egui::ViewportId::from_hash_of("daozai-memo-viewer");
+
+        ctx.show_viewport_immediate(id, egui::ViewportBuilder::default()
+            .with_title(crate::tr!("查看图片 · 岛仔", "Image viewer · Daozai"))
+            .with_icon(theme::app_icon())
+            .with_inner_size([960.0, 700.0])
+            .with_min_inner_size([480.0, 360.0])
+            .with_visible(false)
+            .with_active(false)
+            .with_window_level(egui::WindowLevel::Normal), |ctx, _| {
+            if std::mem::take(&mut viewer.focus) {
+                // 首帧先交换缓冲再显示，避免闪过一帧空白窗口。
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                if let Some(command) = egui::ViewportCommand::center_on_screen(ctx) {
+                    ctx.send_viewport_cmd(command);
+                }
+            }
+            if ctx.input(|input| input.viewport().close_requested()) { keep = false; }
+
+            // 键盘：Esc 关闭，←/→ 或 A/D 切换同一条备忘的其他截图，0 适应窗口，1 原始大小，+/- 缩放。
+            let (esc, prev_key, next_key, fit_key, actual_key, zoom_in_key, zoom_out_key) = ctx.input(|input| (
+                input.key_pressed(egui::Key::Escape),
+                input.key_pressed(egui::Key::ArrowLeft) || input.key_pressed(egui::Key::A),
+                input.key_pressed(egui::Key::ArrowRight) || input.key_pressed(egui::Key::D),
+                input.key_pressed(egui::Key::Num0),
+                input.key_pressed(egui::Key::Num1),
+                input.key_pressed(egui::Key::Plus) || input.key_pressed(egui::Key::Equals),
+                input.key_pressed(egui::Key::Minus),
+            ));
+            if esc { keep = false; }
+            if prev_key { viewer.step(-1); }
+            if next_key { viewer.step(1); }
+            if fit_key { viewer.fit(); }
+            if actual_key { viewer.actual(); }
+            let mut zoom_cmd: Option<f32> = if zoom_in_key { Some(1.25) } else if zoom_out_key { Some(0.8) } else { None };
+
+            let original = ctx.style();
+            let mut style = (*original).clone();
+            style.visuals = egui::Visuals::dark();
+            ctx.set_style(style);
+
+            egui::TopBottomPanel::top("memo-viewer-bar")
+                .frame(egui::Frame::new().fill(Color32::from_rgb(30, 30, 34)).inner_margin(egui::Margin::symmetric(12, 7)))
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let count = viewer.names.len();
+                        if ui.add_enabled(viewer.index > 0, egui::Button::new("◀"))
+                            .on_hover_text(crate::tr!("上一张（←）", "Previous (←)")).clicked() { viewer.step(-1); }
+                        ui.label(egui::RichText::new(format!("{} / {}", viewer.index + 1, count.max(1))).color(Color32::from_gray(225)));
+                        if ui.add_enabled(viewer.index + 1 < count, egui::Button::new("▶"))
+                            .on_hover_text(crate::tr!("下一张（→）", "Next (→)")).clicked() { viewer.step(1); }
+                        ui.separator();
+                        if ui.button(crate::tr!("适应窗口", "Fit"))
+                            .on_hover_text(crate::tr!("整张图缩放到窗口大小（0）", "Fit the image to the window (0)")).clicked() { viewer.fit(); }
+                        if ui.button("1:1")
+                            .on_hover_text(crate::tr!("按原始大小显示（1）", "Show at original size (1)")).clicked() { viewer.actual(); }
+                        if ui.button("−").on_hover_text(crate::tr!("缩小（-）", "Zoom out (-)")).clicked() { zoom_cmd = Some(0.8); }
+                        if ui.button("+").on_hover_text(crate::tr!("放大（+）", "Zoom in (+)")).clicked() { zoom_cmd = Some(1.25); }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(crate::tr!("关闭", "Close")).on_hover_text("Esc").clicked() { keep = false; }
+                            let path = dir.join(viewer.current_name());
+                            if ui.button(crate::tr!("系统打开", "Open externally"))
+                                .on_hover_text(crate::tr!("用系统默认程序打开这张图片", "Open this image with the default app")).clicked() { external = Some(path); }
+                            ui.label(egui::RichText::new(viewer.current_name()).size(11.5).color(Color32::from_gray(150)));
+                        });
+                    });
+                });
+
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(Color32::from_rgb(18, 18, 20)).inner_margin(0))
+                .show(ctx, |ui| {
+                    let rect = ui.max_rect();
+                    let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+                    let name = viewer.current_name().to_owned();
+                    let path = dir.join(&name);
+                    if viewer.texture.as_ref().map_or(true, |(cached, _, _)| cached != &name) {
+                        viewer.texture = viewer_texture(ctx, &path, &name);
+                    }
+                    let Some((_, texture, img_size)) = &viewer.texture else {
+                        let message = crate::tr!("图片文件不存在或无法打开", "The image is missing or could not be opened");
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, message, egui::FontId::proportional(16.0), Color32::from_gray(185));
+                        ui.painter().text(rect.center() + Vec2::new(0.0, 26.0), egui::Align2::CENTER_CENTER, path.display().to_string(), egui::FontId::proportional(11.5), Color32::from_gray(120));
+                        return;
+                    };
+                    let img_size = *img_size;
+                    let texture = texture.clone();
+                    // 与窗口边缘留一点空隙，整张图默认完整显示。
+                    let fit = ((rect.width() - 32.0).max(1.0) / img_size.x)
+                        .min((rect.height() - 32.0).max(1.0) / img_size.y)
+                        .clamp(VIEWER_MIN_SCALE, 1.0);
+                    let center = rect.center();
+
+                    if let Some(factor) = zoom_cmd {
+                        viewer.zoom_around(factor, fit, response.hover_pos().unwrap_or(center), center);
+                    }
+                    if response.hovered() {
+                        let scroll = ui.input(|input| input.raw_scroll_delta.y);
+                        if scroll.abs() > 0.01 {
+                            viewer.zoom_around((scroll * 0.0015).exp(), fit, response.hover_pos().unwrap_or(center), center);
+                        }
+                    }
+                    if response.double_clicked() {
+                        if viewer.scale.is_none() { viewer.actual(); } else { viewer.fit(); }
+                    }
+                    if response.dragged() {
+                        viewer.pan += response.drag_delta();
+                    }
+                    let scale = viewer.scale.unwrap_or(fit).clamp(VIEWER_MIN_SCALE, VIEWER_MAX_SCALE);
+                    let scaled = img_size * scale;
+                    viewer.clamp_pan(scaled, rect.size());
+
+                    let painter = ui.painter().with_clip_rect(rect);
+                    let img_rect = Rect::from_center_size(center + viewer.pan, scaled);
+                    painter.image(texture.id(), img_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+
+                    // 底部提示条：缩放比例、第几张，以及操作方式。
+                    let tip = crate::tr!("{}% · {} / {} · 滚轮缩放 · 拖动平移 · ←/→ 切换 · Esc 关闭",
+                        "{}% · {} / {} · Wheel to zoom · Drag to pan · ←/→ to switch · Esc to close";
+                        (scale * 100.0).round() as i32, viewer.index + 1, viewer.names.len().max(1));
+                    let galley = painter.layout_no_wrap(tip, egui::FontId::proportional(11.5), Color32::from_gray(225));
+                    let pos = rect.right_bottom() - Vec2::new(12.0, 10.0) - galley.size();
+                    let chip = Rect::from_min_size(pos - Vec2::new(8.0, 5.0), galley.size() + Vec2::new(16.0, 10.0));
+                    painter.rect_filled(chip, 8.0, Color32::from_black_alpha(150));
+                    painter.galley(pos, galley, Color32::WHITE);
+
+                    if response.dragged() { ctx.set_cursor_icon(egui::CursorIcon::Grabbing); }
+                    else if response.hovered() { ctx.set_cursor_icon(egui::CursorIcon::Grab); }
+                });
+
+            ctx.set_style(original);
+        });
+
+        if keep { self.memo.viewer = Some(viewer); } else { self.memo.viewer = None; }
+        let mut asked_external = false;
+        if let Some(path) = external {
+            asked_external = true;
+            if path.exists() { self.pending.push(Cmd::Open(path)); }
+            else { self.say(crate::tr!("图片文件已不存在", "The image file is missing")); }
+        }
+        // 看图窗口关闭或请求系统打开时才需要主动重绘；保持打开时靠输入事件驱动，避免空转。
+        if !keep || asked_external { ctx.request_repaint(); }
     }
 }
 

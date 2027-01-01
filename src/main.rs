@@ -1666,6 +1666,7 @@ impl eframe::App for Shell {
             ctx.request_repaint();
         }
         self.app.mail_reader_ui(ctx);
+        self.app.memo_viewer_ui(ctx);
         // 交互切换以帧起点为准，扣掉本帧已经花费的时间。
         #[cfg(windows)] let paced=out.interactive_transition || page_interval.is_some();
         #[cfg(windows)] let repaint_after=if hidden_now {

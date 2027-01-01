@@ -10294,7 +10294,10 @@ fn memo_page_manages_multiple_notes_and_opens_images(){
     let expected_path=h.app.memo.image_path(&first_image);
     h.cmds.clear();
     h.click(H::local(165.0,70.0));
-    assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Open(path) if *path==expected_path)),"点击缩略图应打开图片查看器");
+    let viewer=h.app.memo.viewer.as_ref().expect("点击缩略图应打开岛仔内置的看图窗口");
+    assert_eq!(viewer.names,vec![first_image.clone()]);
+    assert_eq!(viewer.index,0);
+    assert!(h.cmds.iter().all(|cmd|!matches!(cmd,crate::app::Cmd::Open(_))),"不再依赖系统图片查看器");
     h.hover(H::local(300.0,200.0),0.2);
 
     // 新建第二条：条数增加、自动切到新的一条，并直接把焦点放进正文
@@ -10324,6 +10327,7 @@ fn memo_page_manages_multiple_notes_and_opens_images(){
     assert_eq!(h.app.memo.notes.len(),1);
     assert_eq!(h.app.memo.text(),"第二个备忘");
     assert!(!expected_path.exists(),"删除备忘时应清理它的截图文件");
+    assert!(h.app.memo.viewer.is_none(),"删掉正在查看的备忘时也要关掉看图窗口");
     assert_eq!(crate::memo::Memo::load().notes.len(),1,"删除后立即写盘");
 
     // 切到别的页面再回来内容还在
@@ -10354,6 +10358,65 @@ fn memo_image_pager_turns_pages_without_triggering_page_navigation(){
     h.hover(H::local(300.0,120.0),0.2);
     assert_eq!(h.app.memo.img_page,1,"点缩略图下一页应翻到第二页");
     assert_eq!(h.app.page(),crate::app::MEMO_PAGE);
+}
+
+#[test]
+fn memo_built_in_viewer_shows_switches_zooms_and_closes_images(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.show_page(crate::app::MEMO_PAGE);
+    h.hover(H::local(300.0,60.0),1.0);
+    let first=image::RgbaImage::from_pixel(60,40,image::Rgba([200,40,60,255]));
+    let second=image::RgbaImage::from_pixel(40,60,image::Rgba([40,120,220,255]));
+    let a=h.app.memo.add_image(&first,h.t).unwrap();
+    let b=h.app.memo.add_image(&second,h.t).unwrap();
+    h.frame(vec![]);
+    // 两张图分处两页缩略图，点第一页的第一张。
+    h.click(H::local(368.0,56.0));
+    h.click(H::local(165.0,70.0));
+    let viewer=h.app.memo.viewer.as_ref().expect("点击缩略图应打开内置看图窗口");
+    assert_eq!(viewer.names,vec![a.clone(),b.clone()]);
+    assert_eq!(viewer.index,0);
+
+    let mut time=10.0;
+    let key=|key: egui::Key| egui::Event::Key{key,physical_key:None,pressed:true,repeat:false,modifiers:Default::default()};
+    fn run(app: &mut crate::app::App, ctx: &egui::Context, time: &mut f64, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
+        *time+=1.0/60.0;
+        let raw=egui::RawInput{
+            screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(900.0,640.0))),
+            time:Some(*time),focused:true,events,
+            ..Default::default()
+        };
+        ctx.run(raw,|ctx|{app.memo_viewer_ui(ctx);}).shapes
+    }
+    let shapes=run(&mut h.app,&h.ctx,&mut time,vec![]);
+    let text=|shapes:&[egui::epaint::ClippedShape],needle:&str| shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text().contains(needle)));
+    assert!(text(&shapes,"1 / 2"),"工具栏应显示第 1 张，共 2 张");
+    assert!(text(&shapes,"适应窗口") && text(&shapes,"1:1"),"工具栏应有缩放按钮");
+    assert!(text(&shapes,"Esc 关闭"),"底部应提示 Esc 关闭");
+
+    // 方向键切换同一条备忘里的另一张截图
+    let shapes=run(&mut h.app,&h.ctx,&mut time,vec![key(egui::Key::ArrowRight)]);
+    assert_eq!(h.app.memo.viewer.as_ref().unwrap().index,1);
+    assert!(text(&shapes,"2 / 2"));
+
+    // 滚轮缩放：指针放在画面上滚动后从适应窗口变成指定比例
+    let center=Pos2::new(450.0,340.0);
+    run(&mut h.app,&h.ctx,&mut time,vec![egui::Event::PointerMoved(center)]);
+    run(&mut h.app,&h.ctx,&mut time,vec![egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,delta:Vec2::new(0.0,120.0),modifiers:Default::default()}]);
+    let zoomed=h.app.memo.viewer.as_ref().unwrap().scale.expect("滚轮应把图片从适应窗口切到指定缩放");
+    assert!(zoomed>0.1,"滚轮向上滚应放大：{zoomed}");
+
+    // 按 0 回到适应窗口，再按 1 变原始大小。
+    run(&mut h.app,&h.ctx,&mut time,vec![key(egui::Key::Num0)]);
+    assert!(h.app.memo.viewer.as_ref().unwrap().scale.is_none());
+    run(&mut h.app,&h.ctx,&mut time,vec![key(egui::Key::Num1)]);
+    assert_eq!(h.app.memo.viewer.as_ref().unwrap().scale,Some(1.0));
+
+    // Esc 关闭并不影响备忘录里的图片
+    run(&mut h.app,&h.ctx,&mut time,vec![key(egui::Key::Escape)]);
+    assert!(h.app.memo.viewer.is_none(),"Esc 应关闭看图窗口");
+    assert_eq!(h.app.memo.images(),[a.clone(),b.clone()]);
 }
 
 #[test]
