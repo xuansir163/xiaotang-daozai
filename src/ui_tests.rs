@@ -1273,8 +1273,8 @@ fn v0649_settings_and_mail_accounts_survive_upgrade(){
         crate::model::Settings::load().save();
         let saved=std::fs::read_to_string(directory.join("settings.txt")).unwrap();
         for line in legacy.lines().filter(|line|!line.starts_with("visible_pages=")&&!line.starts_with("page_order=")){assert!(saved.lines().any(|value|value==line),"升级保存不能改变旧设置：{line}");}
-        assert!(saved.lines().any(|value|value=="visible_pages=1011111110110"),"旧页面开关应保留，并默认开启天气和时光岛：{saved}");
-        assert!(saved.lines().any(|value|value=="page_order=12,5,2,0,1,3,4,6,7,8,11,9,10"),"保留旧顺序，时光岛接在天气之后");
+        assert!(saved.lines().any(|value|value=="visible_pages=10111111101101"),"旧页面开关应保留，并默认开启天气、时光岛与备忘录：{saved}");
+        assert!(saved.lines().any(|value|value=="page_order=12,5,2,0,1,3,4,6,7,8,11,9,10,13"),"保留旧顺序，时光岛接在天气之后，备忘录接在末尾");
     }
     std::fs::write(directory.join("mail-accounts.json"),br#"[{"email":"OldUser@qq.com","provider":"qq","enabled":true},{"email":"old@icloud.com","provider":"icloud","enabled":false}]"#).unwrap();
     let accounts=crate::mail::load_accounts();
@@ -4778,7 +4778,7 @@ fn hold_open_header_controls_do_not_overlap_during_page_transitions() {
 fn music_header_shortcut_returns_from_every_page_without_controlling_playback() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     for playing in [true,false] {
-        let mut h=H::new();h.app.settings.page_order=[5,2,0,1,3,4,6,7,8,11,9,10,12];
+        let mut h=H::new();h.app.settings.page_order=[5,2,0,1,3,4,6,7,8,11,9,10,12,13];
         h.media=crate::smtc::NowPlaying{source:"cloudmusic.exe".into(),title:"Track".into(),artist:"Artist".into(),playing,duration:120.0,..Default::default()};
         h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);h.app.set_page_visible(crate::app::OFFICE_PAGE,true);
         for page in 1..crate::app::PAGE_NAMES.len() {
@@ -4842,7 +4842,7 @@ fn wheel_navigation_reaches_every_page_in_both_directions(){
     h.app.shelf.items.clear();h.app.todos.items.clear();
     h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
     h.hover(H::local(210.0,18.0),0.3);
-    for (delta,pages) in [(-40.0,[1,2,3,4,5,6,7,8,11,10,0]),(40.0,[10,11,8,7,6,5,4,3,2,1,0])] {
+    for (delta,pages) in [(-40.0,[1,2,3,4,5,6,7,8,11,10,13,0]),(40.0,[13,10,11,8,7,6,5,4,3,2,1,0])] {
         for page in pages {
             h.wheel(delta);
             assert_eq!(h.app.page,page,"滚轮翻页不能被空的置物架或待办卡住");
@@ -5262,7 +5262,7 @@ fn wheel_handles_small_deltas_without_skipping_pages_on_bursts(){
 #[test]
 fn navigation_wraps_between_default_pages_and_notification_settings_remain_accessible() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.click(H::local(21.0,68.0));assert_eq!(h.app.page,crate::app::BLUETOOTH_PAGE);
+    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.click(H::local(21.0,68.0));assert_eq!(h.app.page,crate::app::MEMO_PAGE);
     h.hover(H::local(300.0,60.0),0.8);h.click(H::local(398.0,68.0));assert_eq!(h.app.page,0);
     h.app.open_settings_category(3);assert!(h.app.settings_open);assert_eq!(h.app.settings_tab,6);
 }
@@ -5853,7 +5853,7 @@ fn quota_accounts_switch_independently_and_hide_with_the_page() {
 fn page_visibility_is_saved_and_sets_the_starting_page() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
-    assert_eq!(h.app.settings.visible_pages,[true,true,true,true,true,true,true,true,true,false,true,true,false]);
+    assert_eq!(h.app.settings.visible_pages,[true,true,true,true,true,true,true,true,true,false,true,true,false,true]);
     assert!(h.app.settings.show_battery);
     h.app.settings.show_battery=false;
     h.app.set_page_visible(0,false);
@@ -5861,19 +5861,19 @@ fn page_visibility_is_saved_and_sets_the_starting_page() {
     h.app.settings.save();
     let settings=crate::model::Settings::load();
     assert!(!settings.show_battery);
-    assert_eq!(settings.visible_pages,[false,true,true,false,true,true,true,true,true,false,true,true,false]);
+    assert_eq!(settings.visible_pages,[false,true,true,false,true,true,true,true,true,false,true,true,false,true]);
     let restarted=App::new(&h.ctx,Options{fetch_lyrics:false,pet_idle:1e9});
     assert_eq!(restarted.page(),1);
     assert_eq!(restarted.settings.visible_pages,settings.visible_pages);
     assert!(!restarted.settings.show_battery);
     std::fs::write(crate::model::config_dir().join("settings.txt"),"visible_pages=000000\n").unwrap();
-    assert_eq!(crate::model::Settings::load().visible_pages,[false,false,false,false,false,false,false,false,false,false,true,false,false],"旧版存档全关时，保留原本仅开启的无线设备页");
+    assert_eq!(crate::model::Settings::load().visible_pages,[false,false,false,false,false,false,false,false,false,false,true,false,false,true],"旧版存档全关时，保留原本仅开启的无线设备页");
     std::fs::write(crate::model::config_dir().join("settings.txt"),"visible_pages=1000000\n").unwrap();
     let legacy=crate::model::Settings::load();
-    assert_eq!(legacy.visible_pages,[true,false,false,false,false,false,false,true,true,false,true,true,false],"旧版页面开关应保留，并开启新增的日程、天气与时光岛");
+    assert_eq!(legacy.visible_pages,[true,false,false,false,false,false,false,true,true,false,true,true,false,true],"旧版页面开关应保留，并开启新增的日程、天气与时光岛");
     assert_eq!(legacy.hidden_settings_pages,[false;crate::app::PAGE_NAMES.len()],"旧版关闭的页面应保留设置入口");
     std::fs::write(crate::model::config_dir().join("settings.txt"),"visible_pages=invalid\n").unwrap();
-    assert_eq!(crate::model::Settings::load().visible_pages,[true,true,true,true,true,true,true,true,true,false,true,true,false]);
+    assert_eq!(crate::model::Settings::load().visible_pages,[true,true,true,true,true,true,true,true,true,false,true,true,false,true]);
 }
 
 #[test]
@@ -5931,7 +5931,7 @@ fn battery_module_can_disable_only_the_power_warning() {
 fn page_visibility_skips_hidden_pages_in_every_navigation_control() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
-    for page in [1,3,4,6,7,8,9,10,11] {h.app.set_page_visible(page,false);}
+    for page in [1,3,4,6,7,8,9,10,11,13] {h.app.set_page_visible(page,false);}
     h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
     for expected in [2,5,0] {
         h.click(H::local(398.0,68.0));
@@ -5961,7 +5961,7 @@ fn page_visibility_moves_away_from_hidden_page_and_keeps_one_page() {
     h.app.set_page_visible(4,false);
     assert_eq!(h.app.page,0);
     assert!(!h.app.is_editing());
-    for page in [0,1,3,5,6,7,8,9,10,11] {h.app.set_page_visible(page,false);}
+    for page in [0,1,3,5,6,7,8,9,10,11,13] {h.app.set_page_visible(page,false);}
     assert_eq!(h.app.page,2);
     h.app.set_page_visible(2,false);
     assert!(h.app.settings.visible_pages[2],"不能关闭最后一个页面");
@@ -10259,6 +10259,47 @@ fn adding_todos_keeps_typing_focus_and_leaves_reminders_optional() {
 }
 
 #[test]
+fn memo_page_types_images_and_flushes_to_disk(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.show_page(crate::app::MEMO_PAGE);
+    h.hover(H::local(300.0,60.0),1.0);
+    assert_eq!(h.app.page(),crate::app::MEMO_PAGE);
+    let rect=h.app.memo_input_rect.expect("备忘录页应提供正文输入区");
+    assert!(rect.width()>300.0 && rect.height()>100.0,"正文输入区应占满卡片：{rect:?}");
+    assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="备忘")),"标题应显示备忘");
+    assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text().contains("写点什么"))),"空备忘录应显示提示文字");
+    h.click(rect.center());
+    h.frame(vec![egui::Event::Text("买牛奶".into())]);
+    h.frame(vec![egui::Event::Text("，周五交表".into())]);
+    assert_eq!(h.app.memo.text,"买牛奶，周五交表");
+    assert!(h.app.memo.input_focused,"输入时备忘录应保持焦点");
+    assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Focus)),"开始输入应请求窗口焦点");
+    for _ in 0..45 {h.frame(vec![]);}
+    assert_eq!(crate::memo::Memo::load().text,"买牛奶，周五交表","停顿后自动保存");
+
+    let image=image::RgbaImage::from_pixel(8,6,image::Rgba([200,40,60,255]));
+    let name=h.app.memo.add_image(&image,h.t).unwrap();
+    h.frame(vec![]);
+    assert_eq!(h.app.memo.images,vec![name.clone()]);
+    assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="贴图")),"标题栏应有贴图入口");
+
+    h.app.show_page(crate::app::MUSIC_PAGE);
+    h.hover(H::local(300.0,60.0),1.0);
+    h.app.show_page(crate::app::MEMO_PAGE);
+    h.hover(H::local(300.0,60.0),1.0);
+    assert_eq!(h.app.memo.text,"买牛奶，周五交表");
+    assert_eq!(h.app.memo.images,vec![name.clone()],"切页后截图仍保留");
+    let rect=h.app.memo_input_rect.expect("有截图时正文输入区仍在");
+    h.click(egui::Pos2::new(rect.right()-6.0,rect.top()+8.0));
+    h.frame(vec![egui::Event::Text("！".into())]);
+    let edited=h.app.memo.text.clone();
+    assert!(edited.starts_with("买牛奶，周五交表") && edited.ends_with('！'),"返回后可以继续写字：{edited:?}");
+    h.app.save_window_before_exit();
+    assert_eq!(crate::memo::Memo::load().text,edited,"退出前保存尚未落盘的文字");
+}
+
+#[test]
 fn todo_clock_button_sets_a_reminder_without_completing_the_task() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     h.app.todos.items=vec![crate::model::TodoItem{text:"已有任务".into(),done_on:None,due:None,reminded:false,..Default::default()}];
@@ -11278,13 +11319,13 @@ fn calendar_sync_result_does_not_enqueue_another_sync() {
 fn page_order_persists_and_controls_navigation() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
-    h.app.settings.page_order=[5,2,0,1,3,4,6,7,8,11,9,10,12];
+    h.app.settings.page_order=[5,2,0,1,3,4,6,7,8,11,9,10,12,13];
     h.app.settings.save();
     let settings=crate::model::Settings::load();
-    assert_eq!(settings.page_order,[5,2,0,1,3,4,6,7,8,11,9,10,12]);
+    assert_eq!(settings.page_order,[5,2,0,1,3,4,6,7,8,11,9,10,12,13]);
     let restarted=App::new(&h.ctx,Options{fetch_lyrics:false,pet_idle:1e9});
     assert_eq!(restarted.page(),5);
-    for page in [1,3,4,6,7,8,9,10,11] {h.app.set_page_visible(page,false);}
+    for page in [1,3,4,6,7,8,9,10,11,13] {h.app.set_page_visible(page,false);}
     h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
     for expected in [5,2,0] {
         h.click(H::local(398.0,68.0));
@@ -11297,7 +11338,7 @@ fn page_order_persists_and_controls_navigation() {
     assert_eq!(h.app.page,5);
     for invalid in ["0,0,1,2,3,4,5,6","8,1,2,3,4,5,6,7","0,1","invalid"] {
         std::fs::write(crate::model::config_dir().join("settings.txt"),format!("page_order={invalid}\n")).unwrap();
-        assert_eq!(crate::model::Settings::load().page_order,[12,0,1,2,3,4,5,6,7,8,11,9,10]);
+        assert_eq!(crate::model::Settings::load().page_order,[12,0,1,2,3,4,5,6,7,8,11,9,10,13]);
     }
 }
 
@@ -11324,9 +11365,9 @@ fn page_order_drag_applies_on_release_and_saves() {
     draw(&mut h,vec![egui::Event::PointerMoved(from),button(from,true)]);
     draw(&mut h,vec![egui::Event::PointerMoved(from+egui::vec2(0.0,10.0))]);
     draw(&mut h,vec![egui::Event::PointerMoved(to)]);
-    assert_eq!(h.app.settings.page_order,[12,0,1,2,3,4,5,6,7,8,11,9,10]);
+    assert_eq!(h.app.settings.page_order,[12,0,1,2,3,4,5,6,7,8,11,9,10,13]);
     draw(&mut h,vec![button(to,false)]);
-    assert_eq!(h.app.settings.page_order,[12,1,2,0,3,4,5,6,7,8,11,9,10]);
+    assert_eq!(h.app.settings.page_order,[12,1,2,0,3,4,5,6,7,8,11,9,10,13]);
     assert_eq!(crate::model::Settings::load().page_order,h.app.settings.page_order);
 }
 
@@ -16711,7 +16752,7 @@ fn touch_tap_expands_first_page_from_page_management() {
     use egui::TouchPhase::*;
     // 1. 页面管理把邮箱（5）排在第一位，当前页停在音乐（0）：点击岛仔应切到第一个页面。
     let mut h = H::new();
-    h.app.settings.page_order = [5, 2, 0, 1, 3, 4, 6, 7, 8, 11, 9, 10,12];
+    h.app.settings.page_order = [5, 2, 0, 1, 3, 4, 6, 7, 8, 11, 9, 10,12,13];
     h.frame(vec![]);
     assert_eq!(h.app.page(), 0);
     assert!(!h.app.open);
@@ -16740,7 +16781,7 @@ fn touch_tap_expands_first_page_from_page_management() {
 
     // 2. 第一个页面被关闭后，点击展开落到页面管理里下一个可用页面（专注=2）。
     let mut h = H::new();
-    h.app.settings.page_order = [5, 2, 0, 1, 3, 4, 6, 7, 8, 11, 9, 10,12];
+    h.app.settings.page_order = [5, 2, 0, 1, 3, 4, 6, 7, 8, 11, 9, 10,12,13];
     h.app.settings.visible_pages[5] = false;
     h.frame(vec![]);
     assert_eq!(h.app.page(), 0);
@@ -16752,7 +16793,7 @@ fn touch_tap_expands_first_page_from_page_management() {
 
     // 3. 全屏隐藏时点击唤出同样进入页面管理的第一个页面。
     let mut h = H::new();
-    h.app.settings.page_order = [5, 2, 0, 1, 3, 4, 6, 7, 8, 11, 9, 10,12];
+    h.app.settings.page_order = [5, 2, 0, 1, 3, 4, 6, 7, 8, 11, 9, 10,12,13];
     h.frame(vec![]);
     let pill = h.hit.center();
     h.fullscreen = true;
@@ -16764,7 +16805,7 @@ fn touch_tap_expands_first_page_from_page_management() {
 
     // 4. 原生轻点兜底路径同样进入第一个页面。
     let mut h = H::new();
-    h.app.settings.page_order = [5, 2, 0, 1, 3, 4, 6, 7, 8, 11, 9, 10,12];
+    h.app.settings.page_order = [5, 2, 0, 1, 3, 4, 6, 7, 8, 11, 9, 10,12,13];
     h.app.touch_gesture(crate::touch::Gesture::NativeTap);
     h.frame(vec![]);
     assert!(h.app.open);
@@ -16862,7 +16903,7 @@ fn touch_fullscreen_hidden_tap_reveal_swipe_up_collapse_stays_hidden_and_blank_t
 fn click_or_tap_time_area_opens_time_island_with_first_page_fallback() {
     use crate::app::{MAIL_PAGE, TIME_ISLAND_PAGE};
     use egui::TouchPhase::*;
-    let order = [5, 2, 0, 1, 3, 4, 6, 7, 8, 11, 9, 10, 12];
+    let order = [5, 2, 0, 1, 3, 4, 6, 7, 8, 11, 9, 10, 12, 13];
 
     // 1. 收起状态触摸轻点顶部时间区域：开启时光岛时直接打开时光岛。
     let mut h = H::new();

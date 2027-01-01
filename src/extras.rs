@@ -1895,6 +1895,7 @@ fn settings_page_icon(page:usize)->egui::ImageSource<'static>{
         PERFORMANCE_PAGE=>("performance",include_bytes!("../assets/settings-icons/system/performance.svg")),
         BLUETOOTH_PAGE=>("wireless",include_bytes!("../assets/device-icons/bluetooth-linear.svg")),
         TIME_ISLAND_PAGE=>("time-island",include_bytes!("../assets/settings-icons/system/time-island.svg")),
+        MEMO_PAGE=>("memo",include_bytes!("../assets/settings-icons/system/memo.svg")),
         _=>("weather",include_bytes!("../assets/settings-icons/system/weather.svg")),
     };
     egui::ImageSource::Bytes{uri:format!("bytes://settings-header-{name}.svg").into(),bytes:bytes.into()}
@@ -2383,8 +2384,6 @@ pub(crate) fn settings_search_items(tab: usize) -> &'static [(Target, SettingsTe
             (Target::OfficeMode, ("工作台", "Workbench"), ("办公模式|办公|快捷输入|演示保护|共享屏幕|下班收尾|下班时间|日报", "Office mode|Quick input|Presentation guard|Screen sharing|Wrap up|Off work|Daily report")),
             #[cfg(windows)]
             (Target::OpenIsland, ("呼出岛仔", "Open Daozai"), ("快捷键|临时细线|临时隐藏", "Shortcut|Shortcuts|Toggle strip")),
-            #[cfg(windows)]
-            (Target::MemoHotkey, ("呼出便签", "Open Notes"), ("便签|备忘录|便签窗口|备忘录窗口|截图|贴图|粘贴", "Memo|Notes|Note|Screenshot|Paste")),
             #[cfg(windows)]
             (Target::MouseThrough, ("鼠标穿透", "Mouse click-through"), NO_SEARCH_ALIAS),
             #[cfg(windows)]
@@ -3966,7 +3965,7 @@ impl App {
                             if self.plugins.page_shortcut_settings(ui,&mut self.settings.show_page_shortcuts,&mut self.settings.hide_page_arrows) {
                                 ui.separator();
                             }
-                            let descriptions:[&str;crate::app::PAGE_NAMES.len()]=[crate::tr!("播放控制与同步歌词", "Playback controls and synced lyrics"),crate::tr!("番茄钟与休息计时", "Pomodoro and break timers"),crate::tr!("喝水与久坐提醒", "Hydration and stand-up alerts"),crate::tr!("临时收纳文件位置", "Temporarily hold files"),crate::tr!("任务清单与到期提醒", "Task lists and due alerts"),crate::tr!("邮件摘要与验证码", "Mail summaries and verification codes"),crate::tr!("Agent 剩余额度和账号切换", "Remaining AI usage and account switching"),crate::tr!("月历、邮件邀请与工作日程", "Calendar, email invitations, and work events"),crate::tr!("当地天气与七日预报", "Local weather and a seven-day forecast"),crate::tr!("处理器、显卡、内存、网络与磁盘", "CPU, GPU, memory, network, and disk"),crate::tr!("蓝牙设备连接状态与多来源电量", "Bluetooth connection status and battery levels"),crate::tr!("拖动时间轴，查看天气与安排", "Drag through forecasts and plans"),crate::tr!("日程、待办、文件和剪贴板放在一页", "Schedule, tasks, files and clipboard in one page")];
+                            let descriptions:[&str;crate::app::PAGE_NAMES.len()]=[crate::tr!("播放控制与同步歌词", "Playback controls and synced lyrics"),crate::tr!("番茄钟与休息计时", "Pomodoro and break timers"),crate::tr!("喝水与久坐提醒", "Hydration and stand-up alerts"),crate::tr!("临时收纳文件位置", "Temporarily hold files"),crate::tr!("任务清单与到期提醒", "Task lists and due alerts"),crate::tr!("邮件摘要与验证码", "Mail summaries and verification codes"),crate::tr!("Agent 剩余额度和账号切换", "Remaining AI usage and account switching"),crate::tr!("月历、邮件邀请与工作日程", "Calendar, email invitations, and work events"),crate::tr!("当地天气与七日预报", "Local weather and a seven-day forecast"),crate::tr!("处理器、显卡、内存、网络与磁盘", "CPU, GPU, memory, network, and disk"),crate::tr!("蓝牙设备连接状态与多来源电量", "Bluetooth connection status and battery levels"),crate::tr!("拖动时间轴，查看天气与安排", "Drag through forecasts and plans"),crate::tr!("日程、待办、文件和剪贴板放在一页", "Schedule, tasks, files and clipboard in one page"),crate::tr!("随手写备忘，也可以粘贴截图", "Jot down notes and paste screenshots")];
                             settings_hint(ui,crate::tr!("拖动左侧手柄调整岛上顺序。关闭后暂停后台运行，保留已有数据。选择「关闭并隐藏」可从设置左栏收起入口，合并入口需隐藏组内所有功能。", "Drag the handles to reorder pages. Turning a feature off pauses it and keeps its data. To hide a group from the sidebar, hide all its features."));
                             use crate::model::OrderedPage;
                             #[derive(Clone)]
@@ -4160,42 +4159,6 @@ impl App {
                                     }).response
                             }));
                         });
-                        #[cfg(windows)]
-                        {
-                            settings_label(ui, crate::tr!("便签", "Notes"));
-                            settings_card(ui, |ui| {
-                                let memo_enabled = self.settings.memo_hotkey_enabled;
-                                let mut memo_requested = memo_enabled;
-                                settings_search_focus::row(ui, Target::MemoHotkey, |ui| {
-                                    setting_row(ui, crate::tr!("呼出便签", "Open Notes"),
-                                        crate::tr!("在任意窗口按快捷键打开便签窗口：写字、Ctrl+V 贴截图。", "Open the notes window from any app to write text or paste a screenshot."),
-                                        &mut memo_requested);
-                                });
-                                let memo_draft_id = ui.id().with("memo-hotkey-draft");
-                                let mut memo_key = ui.data(|data| data.get_temp::<String>(memo_draft_id))
-                                    .unwrap_or_else(|| self.settings.memo_hotkey.clone());
-                                shortcut_control(ui, &mut memo_key, crate::memo::DEFAULT_MEMO_HOTKEY, None);
-                                if memo_key.trim() == self.settings.memo_hotkey {
-                                    ui.data_mut(|data| data.remove::<String>(memo_draft_id));
-                                } else {
-                                    ui.data_mut(|data| data.insert_temp(memo_draft_id, memo_key.clone()));
-                                }
-                                let memo_valid = crate::model::KeyCombination::parse_island(memo_key.trim()).is_some();
-                                let memo_apply = memo_key.trim() != self.settings.memo_hotkey
-                                    && ui.add_enabled(memo_valid, egui::Button::new(crate::tr!("应用组合键", "Apply shortcut"))).clicked();
-                                if !memo_valid {
-                                    settings_hint(ui, crate::tr!("请输入有效的组合键，例如 Ctrl+Alt+N。", "Enter a valid shortcut such as Ctrl+Alt+N."));
-                                }
-                                if self.memo_hotkey_error {
-                                    settings_hint(ui, crate::tr!("这组快捷键无法注册，可能已被其他应用占用。", "Could not register the shortcut. Another app may already use it."));
-                                }
-                                if memo_apply || memo_requested != memo_enabled {
-                                    let key = if memo_apply { memo_key.trim().into() } else { self.settings.memo_hotkey.clone() };
-                                    self.pending.push(Cmd::SetMemoHotkey { enabled: memo_requested, key });
-                                    ctx.request_repaint_of(egui::ViewportId::ROOT);
-                                }
-                            });
-                        }
                         settings_label(ui,crate::tr!("设置页外观", "Settings Appearance"));
                         settings_card(ui,|ui|{
                             use crate::settings_theme::SettingsTheme;

@@ -385,11 +385,6 @@ impl Shell {
                     window.set_island_hotkey(Some(&app.settings.island_hotkey))
                 });
             }
-            if app.settings.memo_hotkey_enabled {
-                app.memo_hotkey_error = !window.as_ref().is_some_and(|window| {
-                    window.set_memo_hotkey(Some(&app.settings.memo_hotkey))
-                });
-            }
             #[cfg(feature = "sdk-material")]
             let material_window = window.as_ref().and_then(daozai::native::Window::material_window).is_some();
             #[cfg(not(feature = "sdk-material"))]
@@ -1613,18 +1608,6 @@ impl eframe::App for Shell {
                     }
                     ctx.request_repaint_of(App::settings_viewport_id());
                 },
-                #[cfg(windows)]
-                Cmd::SetMemoHotkey { enabled, key } => {
-                    let binding = enabled.then_some(key.as_str());
-                    let applied = self.native.as_ref().is_some_and(|window| window.set_memo_hotkey(binding));
-                    self.app.memo_hotkey_error = !applied;
-                    if applied {
-                        self.app.settings.memo_hotkey_enabled = enabled;
-                        self.app.settings.memo_hotkey = key;
-                        self.app.settings.save();
-                    }
-                    ctx.request_repaint_of(App::settings_viewport_id());
-                },
                 Cmd::Focus => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
             }
         }
@@ -1658,11 +1641,6 @@ impl eframe::App for Shell {
             }
         }
         #[cfg(windows)]
-        if self.native.as_ref().is_some_and(|window| window.take_memo_hotkey()) {
-            self.app.memo_hotkey();
-        }
-        self.app.memo_ui(ctx);
-        #[cfg(windows)]
         if Self::sync_capture_exclusion(&mut self.app, self.native.as_mut()) {
             ctx.request_repaint();
         }
@@ -1681,8 +1659,6 @@ impl eframe::App for Shell {
                     self.frame_at.elapsed(),out.animating || out.interactive_transition)
             };
         #[cfg(not(windows))] let repaint_after=out.repaint_after;
-        // 便签窗口打开时定时醒来，检查剪贴板里是否有刚按下的 Ctrl+V 截图。
-        let repaint_after = if self.app.memo.open { repaint_after.min(Duration::from_millis(120)) } else { repaint_after };
         schedule_repaint(ctx,repaint_after);
         // 只记慢帧：卡顿反馈时能直接看出是渲染慢还是输入被吞（页面/展开状态一并记下）。
         let elapsed=frame_start.elapsed();

@@ -48,6 +48,7 @@ pub const PERFORMANCE_PAGE: usize = 9;
 pub const BLUETOOTH_PAGE: usize = 10;
 pub const TIME_ISLAND_PAGE: usize = 11;
 pub const OFFICE_PAGE: usize = 12;
+pub const MEMO_PAGE: usize = 13;
 
 pub(crate) fn test_scenes_enabled()->bool {
     cfg!(test) || option_env!("DAOZAI_TEST_BUILD")==Some("1")
@@ -99,13 +100,13 @@ fn pill_shadow(painter:&egui::Painter,rect:Rect,radius:f32,strength:f32){
         painter.rect_filled(r,radius+grow*0.8,Color32::from_black_alpha((255.0*a*strength) as u8));
     }
 }
-pub(crate) const PAGE_NAMES: [&str; 13] = ["音乐", "专注", "健康", "置物架", "待办", "邮箱", "AI 额度", "日程", "天气", "系统性能", "无线设备", "时光岛", "工作台"];
-const PAGE_NAMES_ENGLISH: [&str; PAGE_NAMES.len()] = ["Music", "Focus", "Health", "Shelf", "Tasks", "Mail", "AI Usage", "Calendar", "Weather", "Performance", "Wireless", "Time Isle", "Workbench"];
+pub(crate) const PAGE_NAMES: [&str; 14] = ["音乐", "专注", "健康", "置物架", "待办", "邮箱", "AI 额度", "日程", "天气", "系统性能", "无线设备", "时光岛", "工作台", "备忘录"];
+const PAGE_NAMES_ENGLISH: [&str; PAGE_NAMES.len()] = ["Music", "Focus", "Health", "Shelf", "Tasks", "Mail", "AI Usage", "Calendar", "Weather", "Performance", "Wireless", "Time Isle", "Workbench", "Notes"];
 pub(crate) const PAGE_SHORTCUT_KEYS: [&str; PAGE_NAMES.len()] = [
     "music", "focus", "health", "shelf", "tasks", "mail", "quota", "calendar", "weather",
-    "performance", "wireless", "time-island", "workbench",
+    "performance", "wireless", "time-island", "workbench", "memo",
 ];
-pub(crate) const PAGE_SETTINGS_TABS: [usize; PAGE_NAMES.len()] = [1,2,3,5,4,7,11,8,12,15,crate::extras::SETTINGS_TAB_WIRELESS,crate::extras::SETTINGS_TAB_TIME_ISLAND,0];
+pub(crate) const PAGE_SETTINGS_TABS: [usize; PAGE_NAMES.len()] = [1,2,3,5,4,7,11,8,12,15,crate::extras::SETTINGS_TAB_WIRELESS,crate::extras::SETTINGS_TAB_TIME_ISLAND,0,crate::extras::SETTINGS_TAB_PAGES];
 
 // ---------- 动效参数 ----------
 /// 移开后等待多久开始收起；这段时间内回来不会收。
@@ -276,8 +277,6 @@ pub enum Cmd {
     SetAutostart(bool),
     #[cfg(windows)]
     SetIslandHotkey { enabled: bool, key: String },
-    #[cfg(windows)]
-    SetMemoHotkey { enabled: bool, key: String },
     AddFiles,
     DragFiles(Vec<PathBuf>),
     DragText(String),
@@ -1182,10 +1181,10 @@ pub struct App {
     pub(crate) forced_open_until:f64,
     #[cfg(windows)]
     pub island_hotkey_error: bool,
-    #[cfg(windows)]
-    pub memo_hotkey_error: bool,
-    /// 便签窗口与保存的内容。
+    /// 备忘录页与保存的内容。
     pub memo: crate::memo::Memo,
+    /// 备忘录正文输入框本帧的屏幕位置（由页面绘制时给出）。
+    pub(crate) memo_input_rect: Option<Rect>,
     pub settings_open:bool,
     settings_window:std::sync::Arc<std::sync::Mutex<crate::settings_window::State>>,
     pub displays:Vec<crate::display_layout::Display>,
@@ -1524,9 +1523,8 @@ impl App {
             settings_plugin:None,
             #[cfg(windows)]
             island_hotkey_error: false,
-            #[cfg(windows)]
-            memo_hotkey_error: false,
             memo: crate::memo::Memo::load(),
+            memo_input_rect: None,
             forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), taskbar_slot:None, taskbar_drop:None, taskbar_lane:None, taskbar_lift:Spring::new(0.0,CLOSE.0,1.0), browser_at_top:false, browser_minimal_active:false, follow:Default::default(), cursor_display:None, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, horizontal_width:WIN_W, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: crate::tr!("尚未连接", "Not connected").into(),
             notification_bell_until: 0.0, notification_bell_at: -10.0, message_light: Default::default(), notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), qq_order:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
@@ -2518,7 +2516,7 @@ impl App {
         self.settings_window.lock().unwrap_or_else(|e|e.into_inner())
     }
 
-    pub fn save_window_before_exit(&self){self.window_layout().close();}
+    pub fn save_window_before_exit(&mut self){self.memo.save_if_dirty();self.window_layout().close();}
 
     #[cfg(windows)]
     pub fn start_tray(&self,state:crate::tray::State)->Option<crate::tray::Tray>{
@@ -2887,6 +2885,7 @@ impl App {
         #[cfg(feature="sdk-js")]
         if self.plugin_form_focused { return true; }
         self.office.typing || self.adding || self.editing.is_some() || self.task_dialog.is_some() || self.calendar.draft.is_some() || self.settings_editing
+            || self.page == MEMO_PAGE && self.memo.input_focused
     }
 
     pub fn foreground_changed(&mut self,ctx:&egui::Context) {
@@ -2979,6 +2978,7 @@ impl App {
         self.buf.clear();
         self.todo_input_focused=false;
         self.office_stop_typing();
+        if self.memo.input_focused || self.memo.blur_pending() { self.memo.blur(); }
     }
 
     /// 外壳据此调整音乐采样频率：看着音乐页时最快，收起显示歌词次之，其余只需跟上歌名和播放状态。
@@ -3442,7 +3442,7 @@ impl App {
             }
             if self.page==TODO_PAGE && self.plugins.has_card(){return PH+46.0;}
         }
-        if self.page==PERFORMANCE_PAGE {crate::performance_ui::PAGE_H}else if self.page==BLUETOOTH_PAGE {194.0}else if self.page==CALENDAR_PAGE {CALENDAR_H}else if self.page==TODO_PAGE&&self.todo_week_view {CALENDAR_H}else if self.page==WEATHER_PAGE {WEATHER_H}else if self.page==6{176.0}else if self.page==5&&self.mail.open_uid.is_some(){236.0}else{PH}
+        if self.page==PERFORMANCE_PAGE {crate::performance_ui::PAGE_H}else if self.page==BLUETOOTH_PAGE {194.0}else if self.page==CALENDAR_PAGE {CALENDAR_H}else if self.page==TODO_PAGE&&self.todo_week_view {CALENDAR_H}else if self.page==WEATHER_PAGE {WEATHER_H}else if self.page==MEMO_PAGE {crate::memo::MEMO_H}else if self.page==6{176.0}else if self.page==5&&self.mail.open_uid.is_some(){236.0}else{PH}
     }
 
     // ---------------------------------------------------------------
@@ -3467,6 +3467,7 @@ impl App {
         let elapsed = self.last_t.map(|at| (env.t - at).max(0.0) as f32).unwrap_or(0.0);
         self.last_t = Some(env.t);
         self.t = env.t;
+        self.memo.flush(self.t);
         self.clock_hm = env.clock.get(..5).unwrap_or("00:00").to_string();
         self.todo_reload_tick();
         self.touch_frame(&ctx,env);
@@ -3882,7 +3883,7 @@ impl App {
             self.office.cancel_drag();
             ctx.stop_dragging();
         }
-        if !sorting_shelf && !island_prompt_pending && !plugin_notice_detail && (!editing || scrolling_todo_editor) && page_hover && self.open && self.reveal > 0.95 {
+        if !sorting_shelf && !island_prompt_pending && !plugin_notice_detail && (!editing || scrolling_todo_editor || self.page == MEMO_PAGE && self.memo.input_focused) && page_hover && self.open && self.reveal > 0.95 {
             let (scroll, left, right, esc) = ctx.input(|i| (i.raw_scroll_delta.y, i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Escape)));
             if esc { self.hover_lock = true; }
             if !editing && (left || right) {
@@ -3908,7 +3909,8 @@ impl App {
                     }).is_some_and(|area|area.contains(cursor));
                 #[cfg(not(feature="sdk-js"))]
                 let status_scroll=false;
-                if mail_reading || mail_list || music_volume || status_scroll {self.wheel_delta=0.0;}
+                let memo_scroll = self.page == MEMO_PAGE && crate::memo::MEMO_AREA.contains(cursor);
+                if mail_reading || mail_list || music_volume || status_scroll || memo_scroll {self.wheel_delta=0.0;}
                 else {
                     // 累积高精度滚轮的小幅输入；停顿或反向时丢弃上一段余量。
                     if self.t-self.wheel_at>0.18 || self.wheel_delta*scroll<0.0 {self.wheel_delta=0.0;}
@@ -4366,6 +4368,8 @@ impl App {
         }
         let previous_scroll=self.content_scroll.take();
         self.todo_input_rect = None;
+        self.memo_input_rect = None;
+        if self.page != MEMO_PAGE { self.memo_page_left(); }
         #[cfg(feature="sdk-js")]
         if !was_open && self.open && self.pinned_return_page.is_some() {
             self.hover_open_area = Some(hit.translate(-win.center().to_vec2()));
@@ -4421,6 +4425,13 @@ impl App {
                 self.input_field(ui, rect, &mut cmds);
             } else if self.editing.is_some() {
                 self.todo_input_focused = false;
+            }
+        }
+        if reveal > 0.9 && self.page == MEMO_PAGE && self.open && self.page_e() > 0.25 {
+            if let Some(rect) = self.memo_input_rect {
+                self.memo_input(ui, rect, &mut cmds);
+            } else {
+                self.memo.input_focused = false;
             }
         }
 
@@ -4586,6 +4597,7 @@ impl App {
         let repaint_after=if self.open && self.page==TIME_ISLAND_PAGE {
             repaint_after.min(self.time_island.repaint_after.unwrap_or(Duration::MAX))
         } else { repaint_after };
+        let repaint_after=repaint_after.min(self.memo.pending_save_delay(self.t).unwrap_or(Duration::MAX));
         #[cfg(feature="sdk-js")]
         let repaint_after=if pet_visible {
             repaint_after.min(self.pet.body_frame_delay().unwrap_or(std::time::Duration::MAX))
@@ -6368,6 +6380,7 @@ impl App {
             OFFICE_PAGE => (crate::tr!("工作", "Work"), crate::tr!("台", "bench"), theme::LINK_SOFT),
             BLUETOOTH_PAGE => (crate::tr!("无线", "Wireless "), crate::tr!("设备", "Devices"), theme::CYAN),
             TIME_ISLAND_PAGE => (crate::tr!("时光", "Time "), crate::tr!("岛", "Isle"), theme::CYAN),
+            MEMO_PAGE => (crate::tr!("备忘", "Notes"), crate::tr!("录", ""), theme::YELLOW),
             _ => (crate::tr!("岛仔", "Daozai "), crate::tr!("设置", "Settings"), theme::WHITE),
         };
         let wa = c.text(15.0, base, a, size::TITLE, W::Bold, theme::WHITE, H::Left);
@@ -6436,8 +6449,10 @@ impl App {
         let start=current.saturating_sub(max_slots/2).min(all_pages.len().saturating_sub(max_slots));
         let pages=&all_pages[start..(start+max_slots).min(all_pages.len())];
         let dot_width=|page:usize|self.dots.get(page).map_or(if page==self.page {16.0}else{4.0},|dot|dot.pos);
-        let gap = if shortcuts { 3.0 } else { 4.0 };
-        let dot_scale = if shortcuts { 0.75 } else { 1.0 };
+        // 页面多了（13 页以上）时把页码点收紧一点，给每个快捷图标留出至少 23 点的宽度。
+        let tight = shortcuts && pages.len() >= 13;
+        let gap = if tight { 1.5 } else if shortcuts { 3.0 } else { 4.0 };
+        let dot_scale = if tight { 0.55 } else if shortcuts { 0.75 } else { 1.0 };
         let dot_size = 4.0 * dot_scale;
         let dot_y = if shortcuts {
             self.page_height.pos - PAGE_SHORTCUT_ROW_H / 2.0
@@ -6447,7 +6462,7 @@ impl App {
         // 图标和页码点共用底部一行，按可见页面的数量整体居中。
         let dots_width = pages.iter().copied().map(dot_width).sum::<f32>() * dot_scale
             + gap * (pages.len() - 1) as f32;
-        let group_gap = if pages.len()>=12 {10.0}else{14.0};
+        let group_gap = if pages.len()>=13 {6.0} else if pages.len()>=12 {10.0} else {14.0};
         // 页面全开时略微收窄图标间距，整行不碰到岛边。
         let shortcut_slot = ((self.page_width.pos - 24.0 - group_gap - dots_width) / pages.len() as f32).min(if pages.len()>=12 {25.0}else{26.0});
         let shortcut_width = if shortcuts { shortcut_slot * pages.len() as f32 + group_gap } else { 0.0 };
@@ -6677,6 +6692,7 @@ impl App {
             TIME_ISLAND_PAGE => self.page_time_island(c,&actions,env,cmds),
             BLUETOOTH_PAGE => self.page_wireless(c,env),
             OFFICE_PAGE => self.page_office(c,env,cmds),
+            MEMO_PAGE => self.page_memo(c, header, env, cmds),
             CALENDAR_PAGE => self.page_calendar(c,header,env,0),
             _ => self.page_settings(c),
         }
