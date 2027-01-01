@@ -2384,6 +2384,8 @@ pub(crate) fn settings_search_items(tab: usize) -> &'static [(Target, SettingsTe
             #[cfg(windows)]
             (Target::OpenIsland, ("呼出岛仔", "Open Daozai"), ("快捷键|临时细线|临时隐藏", "Shortcut|Shortcuts|Toggle strip")),
             #[cfg(windows)]
+            (Target::MemoHotkey, ("呼出便签", "Open Notes"), ("便签|备忘录|便签窗口|备忘录窗口|截图|贴图|粘贴", "Memo|Notes|Note|Screenshot|Paste")),
+            #[cfg(windows)]
             (Target::MouseThrough, ("鼠标穿透", "Mouse click-through"), NO_SEARCH_ALIAS),
             #[cfg(windows)]
             (Target::ClickThroughKey, ("鼠标穿透快捷键", "Click-through key"), NO_SEARCH_ALIAS),
@@ -4158,6 +4160,42 @@ impl App {
                                     }).response
                             }));
                         });
+                        #[cfg(windows)]
+                        {
+                            settings_label(ui, crate::tr!("便签", "Notes"));
+                            settings_card(ui, |ui| {
+                                let memo_enabled = self.settings.memo_hotkey_enabled;
+                                let mut memo_requested = memo_enabled;
+                                settings_search_focus::row(ui, Target::MemoHotkey, |ui| {
+                                    setting_row(ui, crate::tr!("呼出便签", "Open Notes"),
+                                        crate::tr!("在任意窗口按快捷键打开便签窗口：写字、Ctrl+V 贴截图。", "Open the notes window from any app to write text or paste a screenshot."),
+                                        &mut memo_requested);
+                                });
+                                let memo_draft_id = ui.id().with("memo-hotkey-draft");
+                                let mut memo_key = ui.data(|data| data.get_temp::<String>(memo_draft_id))
+                                    .unwrap_or_else(|| self.settings.memo_hotkey.clone());
+                                shortcut_control(ui, &mut memo_key, crate::memo::DEFAULT_MEMO_HOTKEY, None);
+                                if memo_key.trim() == self.settings.memo_hotkey {
+                                    ui.data_mut(|data| data.remove::<String>(memo_draft_id));
+                                } else {
+                                    ui.data_mut(|data| data.insert_temp(memo_draft_id, memo_key.clone()));
+                                }
+                                let memo_valid = crate::model::KeyCombination::parse_island(memo_key.trim()).is_some();
+                                let memo_apply = memo_key.trim() != self.settings.memo_hotkey
+                                    && ui.add_enabled(memo_valid, egui::Button::new(crate::tr!("应用组合键", "Apply shortcut"))).clicked();
+                                if !memo_valid {
+                                    settings_hint(ui, crate::tr!("请输入有效的组合键，例如 Ctrl+Alt+N。", "Enter a valid shortcut such as Ctrl+Alt+N."));
+                                }
+                                if self.memo_hotkey_error {
+                                    settings_hint(ui, crate::tr!("这组快捷键无法注册，可能已被其他应用占用。", "Could not register the shortcut. Another app may already use it."));
+                                }
+                                if memo_apply || memo_requested != memo_enabled {
+                                    let key = if memo_apply { memo_key.trim().into() } else { self.settings.memo_hotkey.clone() };
+                                    self.pending.push(Cmd::SetMemoHotkey { enabled: memo_requested, key });
+                                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                                }
+                            });
+                        }
                         settings_label(ui,crate::tr!("设置页外观", "Settings Appearance"));
                         settings_card(ui,|ui|{
                             use crate::settings_theme::SettingsTheme;

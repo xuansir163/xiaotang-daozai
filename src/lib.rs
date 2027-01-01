@@ -66,6 +66,7 @@ mod mail_reader;
 pub mod mail_manage;
 mod mail_manage_ui;
 pub mod clipboard;
+pub mod memo;
 #[cfg(windows)]
 mod shelf_smart;
 #[cfg(windows)]

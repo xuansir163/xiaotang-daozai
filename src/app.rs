@@ -276,6 +276,8 @@ pub enum Cmd {
     SetAutostart(bool),
     #[cfg(windows)]
     SetIslandHotkey { enabled: bool, key: String },
+    #[cfg(windows)]
+    SetMemoHotkey { enabled: bool, key: String },
     AddFiles,
     DragFiles(Vec<PathBuf>),
     DragText(String),
@@ -1180,6 +1182,10 @@ pub struct App {
     pub(crate) forced_open_until:f64,
     #[cfg(windows)]
     pub island_hotkey_error: bool,
+    #[cfg(windows)]
+    pub memo_hotkey_error: bool,
+    /// 便签窗口与保存的内容。
+    pub memo: crate::memo::Memo,
     pub settings_open:bool,
     settings_window:std::sync::Arc<std::sync::Mutex<crate::settings_window::State>>,
     pub displays:Vec<crate::display_layout::Display>,
@@ -1518,6 +1524,9 @@ impl App {
             settings_plugin:None,
             #[cfg(windows)]
             island_hotkey_error: false,
+            #[cfg(windows)]
+            memo_hotkey_error: false,
+            memo: crate::memo::Memo::load(),
             forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), taskbar_slot:None, taskbar_drop:None, taskbar_lane:None, taskbar_lift:Spring::new(0.0,CLOSE.0,1.0), browser_at_top:false, browser_minimal_active:false, follow:Default::default(), cursor_display:None, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, horizontal_width:WIN_W, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: crate::tr!("尚未连接", "Not connected").into(),
             notification_bell_until: 0.0, notification_bell_at: -10.0, message_light: Default::default(), notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), qq_order:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],

@@ -31,6 +31,7 @@ mod capture;
 const SUBCLASS_ID: usize = 0x4E55_5341; // "DAOZAI"
 const ISLAND_HOTKEY_IDS: [i32; 2] = [0x4440, 0x4441];
 const OFFICE_HOTKEY_IDS: [i32; 2] = [0x4450, 0x4451];
+const MEMO_HOTKEY_IDS: [i32; 2] = [0x4460, 0x4461];
 type HotkeySlot = std::thread::LocalKey<std::cell::Cell<Option<(HWND, i32, KeyCombination)>>>;
 type HotkeyFlag = std::thread::LocalKey<std::cell::Cell<bool>>;
 #[allow(dead_code)]
@@ -93,6 +94,8 @@ thread_local! {
     static ISLAND_HOTKEY_PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static OFFICE_HOTKEY: std::cell::Cell<Option<(HWND, i32, KeyCombination)>> = const { std::cell::Cell::new(None) };
     static OFFICE_HOTKEY_PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MEMO_HOTKEY: std::cell::Cell<Option<(HWND, i32, KeyCombination)>> = const { std::cell::Cell::new(None) };
+    static MEMO_HOTKEY_PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PAGE_WHEEL_TARGET: std::cell::Cell<Option<(HWND,RECT)>> = const { std::cell::Cell::new(None) };
     static RESIZING_CROP: std::cell::Cell<Option<(HWND,bool)>> = const { std::cell::Cell::new(None) };
     /// 触摸展开会话期间临时安装的空白点击监看钩子（只在会话内安装，避免常驻全局鼠标钩子）。
@@ -694,7 +697,7 @@ unsafe extern "system" fn subclass(
         return LRESULT(0);
     }
     let bound = |slot: &'static HotkeySlot| msg == WM_HOTKEY && slot.get().is_some_and(|(owner, id, _)| owner == hwnd && wp.0 == id as usize);
-    let pressed: Option<&'static HotkeyFlag> = if bound(&ISLAND_HOTKEY) { Some(&ISLAND_HOTKEY_PRESSED) } else if bound(&OFFICE_HOTKEY) { Some(&OFFICE_HOTKEY_PRESSED) } else { None };
+    let pressed: Option<&'static HotkeyFlag> = if bound(&ISLAND_HOTKEY) { Some(&ISLAND_HOTKEY_PRESSED) } else if bound(&OFFICE_HOTKEY) { Some(&OFFICE_HOTKEY_PRESSED) } else if bound(&MEMO_HOTKEY) { Some(&MEMO_HOTKEY_PRESSED) } else { None };
     if let Some(pressed) = pressed {
         pressed.set(!pressed.get());
         FG_CONTEXT.with_borrow(|context| {
@@ -1039,6 +1042,17 @@ impl Window {
     }
 
     pub fn take_office_hotkey(&self) -> bool { OFFICE_HOTKEY_PRESSED.replace(false) }
+
+    /// 便签窗口的全局快捷键；`None` 表示注销。
+    pub fn set_memo_hotkey(&self, value: Option<&str>) -> bool {
+        let shortcut = match value.map(KeyCombination::parse_island) {
+            Some(None) => return false,
+            shortcut => shortcut.flatten(),
+        };
+        bind_hotkey(self.hwnd, shortcut, &MEMO_HOTKEY, &MEMO_HOTKEY_PRESSED, MEMO_HOTKEY_IDS)
+    }
+
+    pub fn take_memo_hotkey(&self) -> bool { MEMO_HOTKEY_PRESSED.replace(false) }
 
     pub fn capture_exclusion_supported() -> bool { capture::supported() }
 
@@ -1968,6 +1982,7 @@ impl Drop for Window {
     fn drop(&mut self) {
         set_island_hotkey(self.hwnd, None);
         bind_hotkey(self.hwnd, None, &OFFICE_HOTKEY, &OFFICE_HOTKEY_PRESSED, OFFICE_HOTKEY_IDS);
+        bind_hotkey(self.hwnd, None, &MEMO_HOTKEY, &MEMO_HOTKEY_PRESSED, MEMO_HOTKEY_IDS);
         self.set_page_scroll_area(None,1.0);
         self.set_touch_blank_watch(false);
         if CLICK_THROUGH_HOLD.get().hwnd == self.hwnd {
