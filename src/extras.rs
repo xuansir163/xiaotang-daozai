@@ -2385,6 +2385,8 @@ pub(crate) fn settings_search_items(tab: usize) -> &'static [(Target, SettingsTe
             #[cfg(windows)]
             (Target::OpenIsland, ("呼出岛仔", "Open Daozai"), ("快捷键|临时细线|临时隐藏", "Shortcut|Shortcuts|Toggle strip")),
             #[cfg(windows)]
+            (Target::MemoHotkey, ("呼出备忘录", "Open Notes"), ("备忘录|备忘|便签|记录|截图|贴图|粘贴", "Notes|Memo|Screenshot|Paste")),
+            #[cfg(windows)]
             (Target::MouseThrough, ("鼠标穿透", "Mouse click-through"), NO_SEARCH_ALIAS),
             #[cfg(windows)]
             (Target::ClickThroughKey, ("鼠标穿透快捷键", "Click-through key"), NO_SEARCH_ALIAS),
@@ -4158,6 +4160,46 @@ impl App {
                                         }
                                     }).response
                             }));
+                        });
+                        #[cfg(windows)]
+                        settings_card(ui, |ui| {
+                            let enabled = self.settings.memo_hotkey_enabled;
+                            let mut requested = enabled;
+                            settings_search_focus::row(ui, Target::MemoHotkey, |ui| {
+                                setting_row(ui, crate::tr!("呼出备忘录", "Open Notes"),
+                                    crate::tr!("在任何程序里按下快捷键，直接展开岛仔的备忘录页并开始写字。", "Open the Notes page in Daozai from any app and start writing."),
+                                    &mut requested);
+                            });
+                            let draft_id = ui.id().with("memo-hotkey-draft");
+                            let mut key = ui.data(|data| data.get_temp::<String>(draft_id))
+                                .unwrap_or_else(|| self.settings.memo_hotkey.clone());
+                            shortcut_control(ui, &mut key, crate::memo::DEFAULT_MEMO_HOTKEY, None);
+                            if key.trim() == self.settings.memo_hotkey {
+                                ui.data_mut(|data| data.remove::<String>(draft_id));
+                            } else {
+                                ui.data_mut(|data| data.insert_temp(draft_id, key.clone()));
+                            }
+                            let parsed = crate::model::KeyCombination::parse_island(key.trim());
+                            let island_conflict = self.settings.island_hotkey_enabled
+                                && parsed == crate::model::KeyCombination::parse_island(&self.settings.island_hotkey);
+                            let valid = parsed.is_some() && !island_conflict;
+                            let apply = key.trim() != self.settings.memo_hotkey
+                                && ui.add_enabled(valid, egui::Button::new(crate::tr!("应用组合键", "Apply shortcut"))).clicked();
+                            if !valid {
+                                settings_hint(ui, if island_conflict {
+                                    crate::tr!("这组快捷键已用于呼出岛仔，换一组吧。", "This shortcut is already used by Open Daozai. Pick another one.")
+                                } else {
+                                    crate::tr!("请输入有效的组合键，例如 Ctrl+Alt+N。", "Enter a valid shortcut such as Ctrl+Alt+N.")
+                                });
+                            }
+                            if self.memo_hotkey_error {
+                                settings_hint(ui, crate::tr!("这组快捷键无法注册，可能已被其他应用占用。", "Could not register the shortcut. Another app may already use it."));
+                            }
+                            if apply || requested != enabled {
+                                let key = if apply { key.trim().into() } else { self.settings.memo_hotkey.clone() };
+                                self.pending.push(Cmd::SetMemoHotkey { enabled: requested, key });
+                                ctx.request_repaint_of(egui::ViewportId::ROOT);
+                            }
                         });
                         settings_label(ui,crate::tr!("设置页外观", "Settings Appearance"));
                         settings_card(ui,|ui|{

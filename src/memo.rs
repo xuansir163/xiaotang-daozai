@@ -1,8 +1,9 @@
-//! 备忘录：岛上的「备忘录」页。可以随手写字，也可以直接粘贴截图。
+//! 备忘录：岛上的「备忘录」页。可以保存多条备忘，每条都能写字、贴截图。
 //!
 //! - 内容保存在本机 `memo.json`，图片放在同目录的 `memo/` 下，不联网。
-//! - 文字停顿片刻自动保存；贴图、删图立即保存。
-//! - 截图可以「存置物架」：另存一份放进置物架，之后删除备忘录里的图片不影响它。
+//! - 文字停顿片刻自动保存；贴图、删图、切条、退出前立即保存。
+//! - 左侧是备忘列表（按条数管理），点击缩略图用系统图片查看器看大图。
+//! - 截图可以「存置物架」：另存一份放进置物架，之后删除备忘或该条备忘不影响它。
 //! - 剪贴板里只有图片时 egui 不会产生按键事件，所以页面打开期间定时查看 Ctrl+V。
 
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
@@ -14,28 +15,54 @@ use crate::app::{App, Cmd, Env, MEMO_PAGE};
 use crate::paint::{self, capsule, Card, H};
 use crate::theme::{self, size, W};
 
-/// 备忘录页的高度（比普通页高一些，放得下文字和截图缩略图）。
+/// 备忘录页的高度（放得下列表、文字和截图缩略图）。
 pub const MEMO_H: f32 = 236.0;
 pub const MAX_TEXT_CHARS: usize = 20_000;
+/// 每条备忘最多放几张截图。
 pub const MAX_IMAGES: usize = 24;
-/// 每页最多显示几张截图缩略图。
-const THUMBS: usize = 4;
+/// 最多保存多少条备忘。
+pub const MAX_NOTES: usize = 50;
+pub const DEFAULT_MEMO_HOTKEY: &str = "Ctrl+Alt+N";
+/// 每条备忘最多同时显示几张截图缩略图。
+const THUMBS: usize = 3;
+/// 左侧列表一屏显示几条备忘。
+pub(crate) const LIST_ROWS: usize = 5;
 /// 文字改动后多久自动落盘（秒）。
 const SAVE_DELAY: f64 = 0.6;
 /// 页面打开时多久检查一次「按下 Ctrl+V」（秒）。
 const PASTE_POLL: f64 = 0.12;
+/// 删除需要二次确认的时间窗口（秒）。
+const CONFIRM_DELETE: f64 = 3.0;
 const MEMO_CARD_H: f32 = MEMO_H - 44.0;
 
-/// 备忘页正文区域（页面本地坐标），滚轮落在这里时只滚动正文、不翻页。
-pub(crate) const MEMO_AREA: Rect = Rect::from_min_max(Pos2::new(12.0, 34.0), Pos2::new(407.0, 34.0 + MEMO_CARD_H));
+const CARD_X: f32 = 12.0;
+const CARD_Y: f32 = 34.0;
+const SIDEBAR_W: f32 = 100.0;
+const CONTENT_X: f32 = 122.0;
+const CONTENT_W: f32 = 273.0;
+const THUMB_W: f32 = 80.0;
+const THUMB_H: f32 = 60.0;
 
-#[derive(Default)]
-pub struct Memo {
+/// 备忘页正文区域（页面本地坐标），滚轮落在这里时只滚动正文、不翻页。
+pub(crate) const MEMO_AREA: Rect = Rect::from_min_max(Pos2::new(CARD_X, CARD_Y), Pos2::new(407.0, CARD_Y + MEMO_CARD_H));
+/// 左侧备忘列表区域，滚轮在这里滚动列表。
+pub(crate) const LIST_AREA: Rect = Rect::from_min_max(Pos2::new(12.0, 52.0), Pos2::new(112.0, CARD_Y + MEMO_CARD_H));
+
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct MemoNote {
     pub text: String,
     /// 图片文件名（相对 `memo/` 目录），不含路径。
     pub images: Vec<String>,
+}
+
+pub struct Memo {
+    pub notes: Vec<MemoNote>,
+    /// 当前选中的备忘下标。
+    pub active: usize,
     /// 正文输入框是否持有键盘焦点（有焦点时岛仔不收起、不翻页）。
     pub input_focused: bool,
+    /// 左侧列表第一行对应的备忘下标。
+    pub(crate) list_first: usize,
     dirty: bool,
     dirty_since: Option<f64>,
     path: Option<PathBuf>,
@@ -45,6 +72,31 @@ pub struct Memo {
     img_page: usize,
     /// 下一帧放下正文输入框的焦点（Esc / 取消编辑时置位）。
     blur: bool,
+    /// 下一帧请求正文输入框获得焦点（新建备忘 / 全局快捷键呼出时置位）。
+    focus_input: bool,
+    /// 点了一次「删除」，等待二次确认的时间。
+    delete_confirm: Option<f64>,
+}
+
+impl Default for Memo {
+    fn default() -> Self {
+        Self {
+            notes: vec![MemoNote::default()],
+            active: 0,
+            input_focused: false,
+            list_first: 0,
+            dirty: false,
+            dirty_since: None,
+            path: None,
+            dir: None,
+            textures: HashMap::new(),
+            paste_held: false,
+            img_page: 0,
+            blur: false,
+            focus_input: false,
+            delete_confirm: None,
+        }
+    }
 }
 
 fn store_path() -> PathBuf { crate::model::config_dir().join("memo.json") }
@@ -59,26 +111,58 @@ fn safe_image_name(name: &str) -> bool {
         && !name.contains("..")
 }
 
+fn clean_images(value: Option<&serde_json::Value>) -> Vec<String> {
+    value.and_then(|v| v.as_array()).map(|list| {
+        list.iter().filter_map(|v| v.as_str()).filter(|name| safe_image_name(name))
+            .map(str::to_owned).take(MAX_IMAGES).collect()
+    }).unwrap_or_default()
+}
+
+fn clean_text(value: Option<&serde_json::Value>) -> String {
+    value.and_then(|v| v.as_str()).unwrap_or("").chars().take(MAX_TEXT_CHARS).collect()
+}
+
 impl Memo {
     pub fn load() -> Self { Self::load_from(store_path(), image_dir()) }
 
     pub(crate) fn load_from(path: PathBuf, dir: PathBuf) -> Self {
-        let mut memo = Self::default();
-        memo.path = Some(path.clone());
-        memo.dir = Some(dir);
+        let mut memo = Self { path: Some(path.clone()), dir: Some(dir), ..Self::default() };
         let raw = std::fs::read(&path).unwrap_or_default();
         if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&raw) {
-            memo.text = value.get("text").and_then(|v| v.as_str()).unwrap_or("").chars().take(MAX_TEXT_CHARS).collect();
-            memo.images = value.get("images").and_then(|v| v.as_array()).map(|list| {
-                list.iter().filter_map(|v| v.as_str()).filter(|name| safe_image_name(name))
-                    .map(str::to_owned).take(MAX_IMAGES).collect()
-            }).unwrap_or_default();
+            let mut notes = Vec::new();
+            if let Some(list) = value.get("notes").and_then(|v| v.as_array()) {
+                for item in list {
+                    if notes.len() >= MAX_NOTES { break; }
+                    notes.push(MemoNote {
+                        text: clean_text(item.get("text")),
+                        images: clean_images(item.get("images")),
+                    });
+                }
+            } else if value.get("text").is_some() || value.get("images").is_some() {
+                // 旧版的单条格式：{ "text": "...", "images": [...] }。
+                notes.push(MemoNote { text: clean_text(value.get("text")), images: clean_images(value.get("images")) });
+            }
+            if !notes.is_empty() { memo.notes = notes; }
+            if let Some(active) = value.get("active").and_then(|v| v.as_u64()) {
+                memo.active = (active as usize).min(memo.notes.len() - 1);
+            }
         }
+        memo.ensure_note();
+        memo.reveal_active();
         memo
     }
 
+    fn ensure_note(&mut self) {
+        if self.notes.is_empty() { self.notes.push(MemoNote::default()); }
+        self.active = self.active.min(self.notes.len() - 1);
+    }
+
+    pub fn text(&self) -> &str { &self.notes[self.active.min(self.notes.len().saturating_sub(1))].text }
+    pub fn images(&self) -> &[String] { &self.notes[self.active.min(self.notes.len().saturating_sub(1))].images }
+
     fn to_json(&self) -> Vec<u8> {
-        serde_json::to_vec(&serde_json::json!({ "text": self.text, "images": self.images })).unwrap_or_default()
+        let notes: Vec<_> = self.notes.iter().map(|note| serde_json::json!({ "text": note.text, "images": note.images })).collect();
+        serde_json::to_vec(&serde_json::json!({ "active": self.active, "notes": notes })).unwrap_or_default()
     }
 
     pub fn save(&mut self) {
@@ -120,14 +204,84 @@ impl Memo {
     /// 是否还有一次放下输入框焦点的操作没执行。
     pub(crate) fn blur_pending(&self) -> bool { self.blur }
 
+    /// 请求下一帧把焦点放到正文输入框（全局快捷键、新建备忘时用）。
+    pub(crate) fn request_input_focus(&mut self) {
+        self.blur = false;
+        self.focus_input = true;
+    }
+
+    /// 让左侧列表滚动到能看见当前选中的那条。
+    fn reveal_active(&mut self) {
+        if self.active < self.list_first { self.list_first = self.active; }
+        else if self.active >= self.list_first + LIST_ROWS { self.list_first = self.active + 1 - LIST_ROWS; }
+        let max_first = self.notes.len().saturating_sub(LIST_ROWS);
+        self.list_first = self.list_first.min(max_first);
+    }
+
+    /// 新建一条空白备忘并切过去；达到上限时返回 false。
+    pub fn add_note(&mut self) -> bool {
+        self.ensure_note();
+        if self.notes.len() >= MAX_NOTES { return false; }
+        self.save_if_dirty();
+        self.notes.push(MemoNote::default());
+        self.active = self.notes.len() - 1;
+        self.img_page = 0;
+        self.input_focused = false;
+        self.delete_confirm = None;
+        self.request_input_focus();
+        self.reveal_active();
+        self.save();
+        true
+    }
+
+    /// 删除当前这条备忘（只剩一条时清空它）。返回是否真的删掉了一条（false 表示只清空了最后一条）。
+    pub fn delete_active(&mut self) -> bool {
+        self.ensure_note();
+        let removed_last = self.notes.len() == 1;
+        let removed = self.notes.remove(self.active);
+        self.delete_confirm = None;
+        if self.notes.is_empty() { self.notes.push(MemoNote::default()); self.active = 0; }
+        else if self.active >= self.notes.len() { self.active = self.notes.len() - 1; }
+        self.img_page = 0;
+        self.input_focused = false;
+        self.blur = true;
+        self.drop_unused_images(&removed.images);
+        self.reveal_active();
+        self.save();
+        !removed_last
+    }
+
+    /// 图片不再被任何一条备忘引用时，删掉文件和缩略图缓存。
+    fn drop_unused_images(&mut self, candidates: &[String]) {
+        for name in candidates {
+            if self.notes.iter().any(|note| note.images.contains(name)) { continue; }
+            if let Some(dir) = &self.dir { let _ = std::fs::remove_file(dir.join(name)); }
+            self.textures.remove(name);
+        }
+    }
+
+    /// 切换到第 `index` 条备忘。
+    pub fn select_note(&mut self, index: usize) {
+        if index >= self.notes.len() || index == self.active { return; }
+        self.save_if_dirty();
+        self.active = index;
+        self.img_page = 0;
+        self.input_focused = false;
+        self.blur = true;
+        self.delete_confirm = None;
+        self.reveal_active();
+    }
+
     pub fn image_path(&self, name: &str) -> PathBuf {
         self.dir.clone().unwrap_or_else(image_dir).join(name)
     }
 
-    /// 把一张图片编码成 PNG 存进备忘录图片目录，挂在页面末尾。
+    /// 把一张图片编码成 PNG 存进备忘录图片目录，挂在当前这条备忘末尾。
     pub fn add_image(&mut self, image: &image::RgbaImage, now: f64) -> Result<String, String> {
-        if self.images.len() >= MAX_IMAGES {
-            return Err(crate::tr!("最多放 {n} 张截图，先移除几张再贴", "Up to {n} images. Remove some first."; n = MAX_IMAGES).into());
+        self.ensure_note();
+        let active = self.active;
+        if self.notes[active].images.len() >= MAX_IMAGES {
+            return Err(crate::tr!("每条备忘最多放 {n} 张截图，先移除几张再贴", "Up to {n} images per note. Remove some first."; n = MAX_IMAGES).into());
         }
         let dir = self.dir.clone().unwrap_or_else(image_dir);
         let _ = std::fs::create_dir_all(&dir);
@@ -143,23 +297,27 @@ impl Memo {
             .map_err(|error| crate::tr!("图片保存失败：{}", "Could not save the image: {}"; error))?;
         crate::model::atomic_write(&dir.join(&name), png.get_ref())
             .map_err(|error| crate::tr!("图片保存失败：{}", "Could not save the image: {}"; error))?;
-        self.images.push(name.clone());
+        self.notes[active].images.push(name.clone());
         // 新贴的图翻到能看到的那一页。
-        self.img_page = self.images.len().saturating_sub(1) / THUMBS;
+        self.img_page = self.notes[active].images.len().saturating_sub(1) / THUMBS;
         self.touch(now);
         self.save();
         Ok(name)
     }
 
     pub fn remove_image(&mut self, name: &str) {
-        if let Some(index) = self.images.iter().position(|item| item == name) {
-            self.images.remove(index);
+        let Some((note_index, position)) = self.notes.iter().enumerate()
+            .find_map(|(index, note)| note.images.iter().position(|item| item == name).map(|position| (index, position))) else { return; };
+        self.notes[note_index].images.remove(position);
+        if note_index == self.active {
+            let pages = self.notes[note_index].images.len().div_ceil(THUMBS);
+            self.img_page = self.img_page.min(pages.saturating_sub(1));
+        }
+        if !self.notes.iter().any(|note| note.images.iter().any(|item| item == name)) {
             if let Some(dir) = &self.dir { let _ = std::fs::remove_file(dir.join(name)); }
             self.textures.remove(name);
-            let pages = self.images.len().div_ceil(THUMBS);
-            self.img_page = self.img_page.min(pages.saturating_sub(1));
-            self.save();
         }
+        self.save();
     }
 }
 
@@ -186,14 +344,33 @@ pub fn add_to_shelf(memo: &Memo, shelf: &mut crate::model::Shelf, name: &str) ->
 fn texture_for(ctx: &egui::Context, cache: &mut HashMap<String, egui::TextureHandle>, dir: &Path, name: &str) -> Option<egui::TextureHandle> {
     if let Some(texture) = cache.get(name) { return Some(texture.clone()); }
     let mut image = image::open(dir.join(name)).ok()?.to_rgba8();
-    if image.width() > 480 {
-        let height = (image.height() as f32 * 480.0 / image.width() as f32).round().max(1.0) as u32;
-        image = image::imageops::resize(&image, 480, height, image::imageops::FilterType::Triangle);
+    if image.width() > 360 {
+        let height = (image.height() as f32 * 360.0 / image.width() as f32).round().max(1.0) as u32;
+        image = image::imageops::resize(&image, 360, height, image::imageops::FilterType::Triangle);
     }
     let color = egui::ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw());
     let texture = ctx.load_texture(format!("memo-image:{name}"), color, egui::TextureOptions::LINEAR);
     cache.insert(name.to_owned(), texture.clone());
     Some(texture)
+}
+
+fn note_snippet(note: &MemoNote) -> String {
+    if let Some(line) = note.text.lines().map(str::trim).find(|line| !line.is_empty()) {
+        return line.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    }
+    if !note.images.is_empty() {
+        return crate::tr!("（图片）", "(Image)").into();
+    }
+    crate::tr!("新备忘", "New note").into()
+}
+
+/// 标题栏里的小胶囊按钮（毛玻璃皮肤用玻璃胶囊）。
+fn header_pill<'a>(header: &Card<'a>, glassy: bool, solid: bool, x: f32, w: f32, id: &str, base: Color32, hover: Color32) -> (egui::Response, Card<'a>) {
+    if glassy && !solid {
+        paint::glass_capsule(header, x, 8.0, w, 20.0, id, 0.14, 0.42)
+    } else {
+        capsule(header, x, 8.0, w, 20.0, id, base, hover)
+    }
 }
 
 // ---------------------------------------------------------------- 剪贴板图片
@@ -339,7 +516,7 @@ pub(crate) fn dib_to_rgba(dib: &[u8]) -> Option<image::RgbaImage> {
 // ---------------------------------------------------------------- 备忘录页
 
 impl App {
-    /// 读剪贴板里的图片贴进备忘录；没有图片时给一句提示。
+    /// 读剪贴板里的图片贴进当前备忘；没有图片时给一句提示。
     pub(crate) fn memo_paste(&mut self, from_shortcut: bool) {
         match clipboard_image() {
             Some(image) => match self.memo.add_image(&image, self.t) {
@@ -355,73 +532,132 @@ impl App {
         }
     }
 
-    pub(crate) fn page_memo(&mut self, c: &Card, header: &Card, _env: &Env, _cmds: &mut Vec<Cmd>) {
-        // 标题栏右侧的「贴图」：给鼠标用户的入口，效果和 Ctrl+V 一样。
-        let (paste, paste_face) = if self.glassy() {
-            paint::glass_capsule(header, 310.0, 8.0, 40.0, 20.0, "memo-paste", 0.14, 0.42)
-        } else {
-            capsule(header, 310.0, 8.0, 40.0, 20.0, "memo-paste", theme::BTN, theme::BTN_HOVER)
-        };
-        paste_face.centered_text(330.0, 19.0, crate::tr!("贴图", "Paste"), size::SMALL, W::Regular, theme::WHITE, H::Center);
-        let paste = paste.on_hover_text(crate::tr!("粘贴剪贴板里的截图（也可以按 Ctrl+V）", "Paste a screenshot from the clipboard (or press Ctrl+V)"));
-        let mut paste_clicked = paste.clicked();
+    /// 全局快捷键：直接展开岛仔的备忘录页并把光标放进正文。
+    pub(crate) fn memo_quick(&mut self) {
+        if !self.module_on(MEMO_PAGE) {
+            self.say(crate::tr!("备忘录页面已关闭，可在「设置 › 页面管理」里开启", "The Notes page is off. Turn it on in Settings › Pages."));
+            return;
+        }
+        self.cancel_edit();
+        self.hover_lock = false;
+        self.leave_since = None;
+        self.show_page(MEMO_PAGE);
+        self.pending.push(Cmd::Focus);
+        self.memo.request_input_focus();
+    }
 
-        // 正文底板。
-        if self.glassy() {
-            paint::glass_chip(c, 12.0, 34.0, 395.0, MEMO_CARD_H, 12.0, 0.05);
+    pub(crate) fn page_memo(&mut self, c: &Card, header: &Card, _env: &Env, cmds: &mut Vec<Cmd>) {
+        let now = self.t;
+        self.memo.ensure_note();
+        let count = self.memo.notes.len();
+        let active = self.memo.active;
+
+        // ---------- 标题栏按钮：新建 / 贴图 / 删除（两步确认）
+        let confirming = self.memo.delete_confirm.is_some_and(|at| now - at < CONFIRM_DELETE);
+        if !confirming { self.memo.delete_confirm = None; }
+        let glassy = self.glassy();
+        let (new_btn, new_face) = header_pill(header, glassy, false, 220.0, 40.0, "memo-new", theme::BTN, theme::BTN_HOVER);
+        new_face.centered_text(240.0, 19.0, crate::tr!("新建", "New"), size::SMALL, W::Regular, theme::WHITE, H::Center);
+        let new_clicked = new_btn.on_hover_text(crate::tr!("新建一条空白备忘", "Add a blank note")).clicked();
+
+        let (paste_btn, paste_face) = header_pill(header, glassy, false, 264.0, 40.0, "memo-paste", theme::BTN, theme::BTN_HOVER);
+        paste_face.centered_text(284.0, 19.0, crate::tr!("贴图", "Paste"), size::SMALL, W::Regular, theme::WHITE, H::Center);
+        let mut paste_clicked = paste_btn.on_hover_text(crate::tr!("粘贴剪贴板里的截图（也可以按 Ctrl+V）", "Paste a screenshot from the clipboard (or press Ctrl+V)")).clicked();
+
+        let (del_base, del_hover) = if confirming { (Color32::from_rgb(120, 28, 36), Color32::from_rgb(150, 34, 44)) } else { (theme::BTN, theme::BTN_HOVER) };
+        let (del_btn, del_face) = header_pill(header, glassy, confirming, 308.0, 42.0, "memo-delete", del_base, del_hover);
+        del_face.centered_text(329.0, 19.0, if confirming { crate::tr!("确认", "Sure") } else { crate::tr!("删除", "Delete") }, size::SMALL, W::Regular, theme::WHITE, H::Center);
+        let del_clicked = del_btn.on_hover_text(if confirming { crate::tr!("再点一次删除这条备忘", "Click again to delete this note") } else { crate::tr!("删除当前这条备忘（图片也会一起移除）", "Delete this note and its screenshots") }).clicked();
+
+        // ---------- 正文底板与左侧列表
+        if glassy {
+            paint::glass_chip(c, CARD_X, CARD_Y, 395.0, MEMO_CARD_H, 12.0, 0.05);
         } else {
-            c.fill(12.0, 34.0, 395.0, MEMO_CARD_H, 12.0, theme::CARD);
+            c.fill(CARD_X, CARD_Y, 395.0, MEMO_CARD_H, 12.0, theme::CARD);
+        }
+        c.text(20.0, 49.0, &crate::tr!("共 {} 条", "{} notes"; count), 10.0, W::Semibold, theme::GRAY, H::Left);
+        c.fill(CARD_X + SIDEBAR_W, 44.0, 1.0, MEMO_CARD_H - 18.0, 0.0, Color32::from_white_alpha(16));
+
+        let max_first = count.saturating_sub(LIST_ROWS);
+        self.memo.list_first = self.memo.list_first.min(max_first);
+        let first = self.memo.list_first;
+        let visible = LIST_ROWS.min(count - first);
+        let mut select: Option<usize> = None;
+        for row in 0..visible {
+            let index = first + row;
+            let y = 56.0 + row as f32 * 26.0;
+            let is_active = index == active;
+            let hit = c.hit(17.0, y, 90.0, 24.0, ("memo-note", index));
+            let (hover, _) = c.hover_t(&hit);
+            if is_active {
+                c.fill(17.0, y, 90.0, 24.0, 6.0, Color32::from_white_alpha(34));
+            } else if hover > 0.01 {
+                c.fill(17.0, y, 90.0, 24.0, 6.0, Color32::from_white_alpha((18.0 * hover) as u8));
+            }
+            let note = &self.memo.notes[index];
+            let label = c.fit(&format!("{}. {}", index + 1, note_snippet(note)), 10.5, W::Regular, 78.0);
+            let ink = if is_active { theme::WHITE } else { paint::mix(Color32::from_gray(150), theme::WHITE, hover) };
+            c.centered_text(24.0, y + 12.0, &label, 10.5, W::Regular, ink, H::Left);
+            if hit.clicked() { select = Some(index); }
         }
 
+        // ---------- 当前备忘的截图缩略图
         let dir = self.memo.dir.clone().unwrap_or_else(image_dir);
-        let count = self.memo.images.len();
-        let pages = count.div_ceil(THUMBS).max(1);
+        let images: Vec<String> = self.memo.notes[active].images.clone();
+        let img_count = images.len();
+        let pages = img_count.div_ceil(THUMBS).max(1);
         self.memo.img_page = self.memo.img_page.min(pages - 1);
         let mut to_shelf: Option<String> = None;
         let mut remove: Option<String> = None;
+        let mut open_image: Option<PathBuf> = None;
         let mut page_step: i32 = 0;
 
-        if count > 0 {
+        if img_count > 0 {
             let start = self.memo.img_page * THUMBS;
-            let shown: Vec<String> = self.memo.images.iter().skip(start).take(THUMBS).cloned().collect();
+            let shown: Vec<String> = images.iter().skip(start).take(THUMBS).cloned().collect();
             for (slot, name) in shown.iter().enumerate() {
-                let (x, y, w, h) = (20.0 + slot as f32 * (78.0 + 6.0), 41.0, 78.0, 60.0);
-                c.fill(x, y, w, h, 8.0, Color32::from_white_alpha(16));
+                let (x, y) = (CONTENT_X + slot as f32 * (THUMB_W + 7.0), 42.0);
+                c.fill(x, y, THUMB_W, THUMB_H, 8.0, Color32::from_white_alpha(16));
                 if let Some(texture) = texture_for(c.ui.ctx(), &mut self.memo.textures, &dir, name) {
                     let dim = texture.size_vec2();
-                    let k = ((w - 6.0) / dim.x).min((h - 6.0) / dim.y).min(1.0);
-                    let rect = Rect::from_center_size(c.pos(x + w / 2.0, y + h / 2.0), Vec2::new(dim.x * k, dim.y * k));
+                    let k = ((THUMB_W - 6.0) / dim.x).min((THUMB_H - 6.0) / dim.y).min(1.0);
+                    let rect = Rect::from_center_size(c.pos(x + THUMB_W / 2.0, y + THUMB_H / 2.0), Vec2::new(dim.x * k, dim.y * k));
                     c.painter.image(texture.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 }
-                let tile = c.hit(x, y, w, h, ("memo-img", name.as_str()));
+                let tile = c.hit(x, y, THUMB_W, THUMB_H, ("memo-img", name.as_str()))
+                    .on_hover_text(crate::tr!("点击查看大图", "Click to view the image"));
                 let (hover, _) = c.hover_t(&tile);
-                let del = c.hit(x + w - 18.0, y, 18.0, 18.0, ("memo-img-del", name.as_str()));
+                let del = c.hit(x + THUMB_W - 18.0, y, 18.0, 18.0, ("memo-img-del", name.as_str()))
+                    .on_hover_text(crate::tr!("移除这张截图", "Remove this screenshot"));
                 let del_hover = c.hover_t(&del).0;
                 let tone = if del_hover > 0.01 { 1.0 } else { 0.6 + 0.4 * hover };
-                c.circle(x + w - 9.0, y + 9.0, 7.5, Color32::from_black_alpha((150.0 * tone) as u8));
-                paint::close(c, x + w - 9.0, y + 9.0, 2.2, paint::alpha(theme::WHITE, tone));
-                if del.on_hover_text(crate::tr!("移除这张截图", "Remove this screenshot")).clicked() { remove = Some(name.clone()); }
+                c.circle(x + THUMB_W - 9.0, y + 9.0, 7.5, Color32::from_black_alpha((150.0 * tone) as u8));
+                paint::close(c, x + THUMB_W - 9.0, y + 9.0, 2.2, paint::alpha(theme::WHITE, tone));
+                let mut clicked_shelf = false;
                 if hover > 0.02 && del_hover <= 0.01 {
-                    let shelf = c.hit(x + 3.0, y + h - 19.0, 52.0, 16.0, ("memo-img-shelf", name.as_str()))
+                    let shelf = c.hit(x + 3.0, y + THUMB_H - 19.0, 52.0, 16.0, ("memo-img-shelf", name.as_str()))
                         .on_hover_text(crate::tr!("把这张截图放进置物架（会另存一份）", "Copy this screenshot to the shelf"));
                     let sh = c.hover_t(&shelf).0;
-                    c.fill(x + 3.0, y + h - 18.0, 52.0, 16.0, 8.0, Color32::from_black_alpha((195.0 * hover) as u8));
-                    c.centered_text(x + 29.0, y + h - 9.3, crate::tr!("存置物架", "To shelf"), 9.5, W::Semibold, paint::mix(Color32::from_gray(225), theme::WHITE, sh.max(hover * 0.4)), H::Center);
-                    if shelf.clicked() { to_shelf = Some(name.clone()); }
+                    c.fill(x + 3.0, y + THUMB_H - 18.0, 52.0, 16.0, 8.0, Color32::from_black_alpha((195.0 * hover) as u8));
+                    c.centered_text(x + 29.0, y + THUMB_H - 9.3, crate::tr!("存置物架", "To shelf"), 9.5, W::Semibold, paint::mix(Color32::from_gray(225), theme::WHITE, sh.max(hover * 0.4)), H::Center);
+                    clicked_shelf = shelf.clicked();
                 }
+                if del.clicked() { remove = Some(name.clone()); }
+                else if clicked_shelf { to_shelf = Some(name.clone()); }
+                else if tile.clicked() { open_image = Some(self.memo.image_path(name)); }
             }
             if pages > 1 {
                 // 右侧翻页：‹ 1/2 ›
-                let prev = c.hit(353.0, 52.0, 20.0, 26.0, "memo-page-prev").on_hover_text(crate::tr!("前面的截图", "Previous screenshots"));
-                let next = c.hit(382.0, 52.0, 20.0, 26.0, "memo-page-next").on_hover_text(crate::tr!("后面的截图", "More screenshots"));
+                let prev = c.hit(378.0, 44.0, 24.0, 24.0, "memo-page-prev").on_hover_text(crate::tr!("前面的截图", "Previous screenshots"));
+                let next = c.hit(378.0, 78.0, 24.0, 24.0, "memo-page-next").on_hover_text(crate::tr!("后面的截图", "More screenshots"));
                 let can_prev = self.memo.img_page > 0;
                 let can_next = self.memo.img_page + 1 < pages;
                 let ph = c.hover_t(&prev).0;
                 let nh = c.hover_t(&next).0;
                 let ink = |on: bool, hover: f32| if on { paint::mix(theme::GRAY, theme::WHITE, hover) } else { Color32::from_gray(80) };
-                c.centered_text(362.0, 71.0, "‹", 16.0, W::Bold, ink(can_prev, ph), H::Center);
-                c.centered_text(392.0, 71.0, "›", 16.0, W::Bold, ink(can_next, nh), H::Center);
-                c.centered_text(377.0, 86.0, &format!("{}/{}", self.memo.img_page + 1, pages), 10.0, W::Regular, theme::GRAY, H::Center);
+                c.centered_text(390.0, 56.0, "‹", 16.0, W::Bold, ink(can_prev, ph), H::Center);
+                c.centered_text(390.0, 88.0, "›", 16.0, W::Bold, ink(can_next, nh), H::Center);
+                c.centered_text(390.0, 72.0, &format!("{}/{}", self.memo.img_page + 1, pages), 9.5, W::Regular, theme::GRAY, H::Center);
                 if prev.clicked() && can_prev { page_step -= 1; }
                 if next.clicked() && can_next { page_step += 1; }
             }
@@ -429,10 +665,10 @@ impl App {
 
         // 正文输入区（文字由 egui 文本框叠在上面画）。切页过渡时画的是旧页面，不能把输入框叠到新页上。
         let current = self.page == MEMO_PAGE;
-        let text_y = if count > 0 { 108.0 } else { 42.0 };
-        let text_bottom = 34.0 + MEMO_CARD_H - 8.0;
+        let text_y = if img_count > 0 { 108.0 } else { 42.0 };
+        let text_bottom = CARD_Y + MEMO_CARD_H - 8.0;
         if c.live && current {
-            self.memo_input_rect = Some(c.rect(22.0, text_y, 375.0, text_bottom - text_y));
+            self.memo_input_rect = Some(c.rect(CONTENT_X, text_y, CONTENT_W, text_bottom - text_y));
         }
 
         // Ctrl+V 贴截图：剪贴板只有图片时 egui 收不到按键，靠定时醒来查看系统按键。
@@ -444,6 +680,21 @@ impl App {
             c.ui.ctx().request_repaint_after(Duration::from_millis((PASTE_POLL * 1000.0) as u64));
         }
 
+        // ---------- 应用点击行为（都放在画完之后，避免借用冲突）
+        if new_clicked {
+            if !self.memo.add_note() {
+                self.say(crate::tr!("最多保留 {n} 条备忘，先删掉几条吧", "Up to {n} notes. Delete some first."; n = MAX_NOTES));
+            }
+        }
+        if del_clicked {
+            if confirming {
+                if self.memo.delete_active() { self.say(crate::tr!("已删除这条备忘", "Note deleted")); }
+                else { self.say(crate::tr!("已清空当前备忘", "Note cleared")); }
+            } else {
+                self.memo.delete_confirm = Some(now);
+            }
+        }
+        if let Some(index) = select { self.memo.select_note(index); }
         if paste_clicked { self.memo_paste(edge); }
         if let Some(name) = to_shelf {
             match add_to_shelf(&self.memo, &mut self.shelf, &name) {
@@ -452,8 +703,12 @@ impl App {
             }
         }
         if let Some(name) = remove { self.memo.remove_image(&name); }
+        if let Some(path) = open_image {
+            if path.exists() { cmds.push(Cmd::Open(path)); }
+            else { self.say(crate::tr!("图片文件已不存在", "The image file is missing")); }
+        }
         if page_step != 0 {
-            let pages = self.memo.images.len().div_ceil(THUMBS).max(1);
+            let pages = self.memo.notes[self.memo.active].images.len().div_ceil(THUMBS).max(1);
             self.memo.img_page = (self.memo.img_page as i32 + page_step).clamp(0, pages as i32 - 1) as usize;
         }
     }
@@ -465,8 +720,15 @@ impl App {
             self.memo.blur = false;
             ui.memory_mut(|memory| memory.surrender_focus(id));
         }
-        let mut text = std::mem::take(&mut self.memo.text);
-        // 文本框铺满整块卡片，点任意空白处都能开始写（行数不够的话只有顶部几行能点）。
+        let requesting_focus = self.memo.focus_input;
+        if requesting_focus {
+            self.memo.focus_input = false;
+            ui.memory_mut(|memory| memory.request_focus(id));
+        }
+        self.memo.ensure_note();
+        let active = self.memo.active;
+        let mut text = std::mem::take(&mut self.memo.notes[active].text);
+        // 文本框铺满整块正文区，点任意空白处都能开始写（行数不够的话只有顶部几行能点）。
         let row_h = ui.fonts(|fonts| fonts.row_height(&theme::font(12.5, W::Regular))).max(1.0);
         let rows = ((rect.height() / row_h).ceil() as usize).max(3) + 1;
         let response = ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -485,13 +747,13 @@ impl App {
                     .char_limit(MAX_TEXT_CHARS))
             }).inner
         }).inner;
-        if text != self.memo.text {
-            self.memo.text = text;
+        if text != self.memo.notes[active].text {
+            self.memo.notes[active].text = text;
             self.memo.touch(self.t);
         }
         let focused = ui.memory(|memory| memory.has_focus(id));
         let lost_window = ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(false))));
-        if (response.clicked_elsewhere() || lost_window) && focused {
+        if !requesting_focus && (response.clicked_elsewhere() || lost_window) && focused {
             ui.memory_mut(|memory| memory.surrender_focus(id));
             self.memo.blur();
         } else {
@@ -523,24 +785,38 @@ mod tests {
     }
 
     #[test]
-    fn memo_round_trips_and_ignores_bad_image_names() {
+    fn memo_round_trips_and_migrates_old_formats() {
         let dir = temp_dir("roundtrip");
         let path = dir.join("memo.json");
         let image_dir = dir.join("memo");
         let mut memo = Memo::load_from(path.clone(), image_dir.clone());
-        assert!(memo.text.is_empty() && memo.images.is_empty());
-        memo.text = "第一条备忘录\n第二行".into();
-        memo.images = vec!["img-1.png".into()];
+        assert_eq!(memo.notes.len(), 1);
+        assert!(memo.text().is_empty() && memo.images().is_empty());
+        memo.notes[0].text = "第一条备忘\n第二行".into();
+        memo.notes[0].images = vec!["img-1.png".into()];
+        assert!(memo.add_note());
+        memo.notes[1].text = "第二条".into();
         memo.save();
 
         let reopened = Memo::load_from(path.clone(), image_dir.clone());
-        assert_eq!(reopened.text, "第一条备忘录\n第二行");
-        assert_eq!(reopened.images, vec!["img-1.png".to_string()]);
+        assert_eq!(reopened.notes.len(), 2);
+        assert_eq!(reopened.notes[0].text, "第一条备忘\n第二行");
+        assert_eq!(reopened.notes[0].images, vec!["img-1.png".to_string()]);
+        assert_eq!(reopened.notes[1].text, "第二条");
 
+        // 旧版单条格式自动迁移成一条备忘，危险路径被丢弃。
         std::fs::write(&path, r#"{"text":"旧数据","images":["ok.png","../evil.png","a/b.png",".hidden"]}"#).unwrap();
-        let filtered = Memo::load_from(path, image_dir);
-        assert_eq!(filtered.text, "旧数据");
-        assert_eq!(filtered.images, vec!["ok.png".to_string()]);
+        let migrated = Memo::load_from(path.clone(), image_dir.clone());
+        assert_eq!(migrated.notes.len(), 1);
+        assert_eq!(migrated.text(), "旧数据");
+        assert_eq!(migrated.images(), ["ok.png"]);
+
+        // 早期版本的 notes 数组也能读入。
+        std::fs::write(&path, r#"{"notes":[{"id":1,"text":"旧版一","images":[]},{"id":2,"text":"旧版二","images":["a.png"]}]}"#).unwrap();
+        let legacy = Memo::load_from(path, image_dir);
+        assert_eq!(legacy.notes.len(), 2);
+        assert_eq!(legacy.notes[1].text, "旧版二");
+        assert_eq!(legacy.notes[1].images, vec!["a.png".to_string()]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -553,21 +829,69 @@ mod tests {
         let image = image::RgbaImage::from_pixel(4, 3, image::Rgba([10, 20, 30, 255]));
         let name = memo.add_image(&image, 0.0).unwrap();
         assert!(image_dir.join(&name).exists());
-        assert_eq!(memo.images, vec![name.clone()]);
+        assert_eq!(memo.images(), [name.clone()]);
         // 立刻写盘：重新打开还在。
         let mut reopened = Memo::load_from(path.clone(), image_dir.clone());
-        assert_eq!(reopened.images, vec![name.clone()]);
+        assert_eq!(reopened.images(), [name.clone()]);
 
         // 存到置物架的是另存的一份，删掉备忘录图片后置物架里的文件仍在。
         let mut shelf = crate::model::Shelf::default();
         let copied = add_to_shelf(&reopened, &mut shelf, &name).unwrap();
         assert!(copied.exists() && shelf.items.contains(&copied));
         reopened.remove_image(&name);
-        assert!(reopened.images.is_empty());
+        assert!(reopened.images().is_empty());
         assert!(!image_dir.join(&name).exists());
         assert!(copied.exists());
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_file(copied);
+    }
+
+    #[test]
+    fn multiple_notes_keep_their_own_text_images_and_clean_up_on_delete() {
+        let dir = temp_dir("notes");
+        let path = dir.join("memo.json");
+        let image_dir = dir.join("memo");
+        let mut memo = Memo::load_from(path.clone(), image_dir.clone());
+        memo.notes[0].text = "第一条".into();
+        let first_image = memo.add_image(&image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255])), 0.0).unwrap();
+        assert!(memo.add_note());
+        assert_eq!(memo.notes.len(), 2);
+        assert_eq!(memo.active, 1);
+        assert!(memo.text().is_empty());
+        memo.notes[1].text = "第二条".into();
+        let second_image = memo.add_image(&image::RgbaImage::from_pixel(2, 2, image::Rgba([4, 5, 6, 255])), 0.0).unwrap();
+        assert_eq!(memo.images(), [second_image.clone()]);
+        memo.save();
+
+        let reopened = Memo::load_from(path.clone(), image_dir.clone());
+        assert_eq!(reopened.notes.len(), 2);
+        assert_eq!(reopened.notes[0].text, "第一条");
+        assert_eq!(reopened.notes[0].images, vec![first_image.clone()]);
+        assert_eq!(reopened.notes[1].text, "第二条");
+        assert_eq!(reopened.notes[1].images, vec![second_image.clone()]);
+
+        // 删除第一条后，它的图片文件被清理，第二条不受影响。
+        let mut memo = reopened;
+        memo.select_note(0);
+        assert!(memo.delete_active());
+        assert_eq!(memo.notes.len(), 1);
+        assert_eq!(memo.text(), "第二条");
+        assert_eq!(memo.images(), [second_image.clone()]);
+        assert!(!image_dir.join(&first_image).exists());
+        assert!(image_dir.join(&second_image).exists());
+
+        // 删掉最后一条：保留一条空白备忘，图片文件也清掉。
+        assert!(!memo.delete_active());
+        assert_eq!(memo.notes.len(), 1);
+        assert!(memo.text().is_empty());
+        assert!(memo.images().is_empty());
+        assert!(!image_dir.join(&second_image).exists());
+
+        // 新建到上限后不会再增加。
+        for _ in 1..MAX_NOTES { assert!(memo.add_note()); }
+        assert_eq!(memo.notes.len(), MAX_NOTES);
+        assert!(!memo.add_note());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn store_u16(bytes: &mut Vec<u8>, value: u16) { bytes.extend_from_slice(&value.to_le_bytes()); }
@@ -625,13 +949,13 @@ mod tests {
         let dir = temp_dir("flush");
         let path = dir.join("memo.json");
         let mut memo = Memo::load_from(path.clone(), dir.join("memo"));
-        memo.text = "稍后保存".into();
+        memo.notes[0].text = "稍后保存".into();
         memo.touch(10.0);
         memo.flush(10.2);
         assert!(!path.exists(), "刚改完不立刻写盘");
         memo.flush(11.0);
         assert!(path.exists(), "停顿后落盘");
-        assert_eq!(Memo::load_from(path, dir.join("memo")).text, "稍后保存");
+        assert_eq!(Memo::load_from(path, dir.join("memo")).text(), "稍后保存");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -385,6 +385,11 @@ impl Shell {
                     window.set_island_hotkey(Some(&app.settings.island_hotkey))
                 });
             }
+            if app.settings.memo_hotkey_enabled {
+                app.memo_hotkey_error = !window.as_ref().is_some_and(|window| {
+                    window.set_memo_hotkey(Some(&app.settings.memo_hotkey))
+                });
+            }
             #[cfg(feature = "sdk-material")]
             let material_window = window.as_ref().and_then(daozai::native::Window::material_window).is_some();
             #[cfg(not(feature = "sdk-material"))]
@@ -679,6 +684,10 @@ impl Shell {
             },
             office_hotkey_pressed: {
                 #[cfg(windows)] { self.native.as_ref().is_some_and(|window| window.take_office_hotkey()) }
+                #[cfg(not(windows))] { false }
+            },
+            memo_hotkey_pressed: {
+                #[cfg(windows)] { self.native.as_ref().is_some_and(|window| window.take_memo_hotkey()) }
                 #[cfg(not(windows))] { false }
             },
             fullscreen_hidden: {
@@ -1604,6 +1613,18 @@ impl eframe::App for Shell {
                     if applied {
                         self.app.settings.island_hotkey_enabled = enabled;
                         self.app.settings.island_hotkey = key;
+                        self.app.settings.save();
+                    }
+                    ctx.request_repaint_of(App::settings_viewport_id());
+                },
+                #[cfg(windows)]
+                Cmd::SetMemoHotkey { enabled, key } => {
+                    let binding = enabled.then_some(key.as_str());
+                    let applied = self.native.as_ref().is_some_and(|window| window.set_memo_hotkey(binding));
+                    self.app.memo_hotkey_error = !applied;
+                    if applied {
+                        self.app.settings.memo_hotkey_enabled = enabled;
+                        self.app.settings.memo_hotkey = key;
                         self.app.settings.save();
                     }
                     ctx.request_repaint_of(App::settings_viewport_id());

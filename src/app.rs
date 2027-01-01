@@ -176,6 +176,8 @@ pub struct Env {
     pub fullscreen_hidden: bool,
     pub island_hotkey_pressed: bool,
     pub office_hotkey_pressed: bool,
+    /// 全局快捷键：直接打开备忘录页。
+    pub memo_hotkey_pressed: bool,
     /// 前台浏览器的顶部是否与岛重叠；岛仔自身窗口或暂不可读时为 None。
     pub browser_at_top: Option<bool>,
     pub media: NowPlaying,
@@ -214,7 +216,7 @@ impl Default for Env {
             clock: String::new(), today: String::new(), date: String::new(), shown: None,
             battery: None, charging: false, network: None, cursor: None, desktop_cursor: None,
             cancel_position_drag: false, primary_down: None, idle_seconds: None, screen_locked: false,
-            recording: false, fullscreen_hidden: false, island_hotkey_pressed: false, office_hotkey_pressed: false, browser_at_top: None, media: NowPlaying::default(),
+            recording: false, fullscreen_hidden: false, island_hotkey_pressed: false, office_hotkey_pressed: false, memo_hotkey_pressed: false, browser_at_top: None, media: NowPlaying::default(),
             volume: None, bt: Vec::new(), bt_ready: false, receivers: Vec::new(),
             screen: None, backdrop: None, glass_blur: false, opaque_surface: false,
             #[cfg(all(windows, feature = "sdk-material"))]
@@ -277,6 +279,8 @@ pub enum Cmd {
     SetAutostart(bool),
     #[cfg(windows)]
     SetIslandHotkey { enabled: bool, key: String },
+    #[cfg(windows)]
+    SetMemoHotkey { enabled: bool, key: String },
     AddFiles,
     DragFiles(Vec<PathBuf>),
     DragText(String),
@@ -1181,6 +1185,8 @@ pub struct App {
     pub(crate) forced_open_until:f64,
     #[cfg(windows)]
     pub island_hotkey_error: bool,
+    #[cfg(windows)]
+    pub memo_hotkey_error: bool,
     /// 备忘录页与保存的内容。
     pub memo: crate::memo::Memo,
     /// 备忘录正文输入框本帧的屏幕位置（由页面绘制时给出）。
@@ -1523,6 +1529,8 @@ impl App {
             settings_plugin:None,
             #[cfg(windows)]
             island_hotkey_error: false,
+            #[cfg(windows)]
+            memo_hotkey_error: false,
             memo: crate::memo::Memo::load(),
             memo_input_rect: None,
             forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), taskbar_slot:None, taskbar_drop:None, taskbar_lane:None, taskbar_lift:Spring::new(0.0,CLOSE.0,1.0), browser_at_top:false, browser_minimal_active:false, follow:Default::default(), cursor_display:None, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, horizontal_width:WIN_W, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
@@ -3775,7 +3783,7 @@ impl App {
         let can_keep_hover = !env.fullscreen_hidden && !env.screen_locked && self.position_drag.is_none();
         // 翻页和列表滚动会消耗滚轮增量，必须在处理它们之前记录手动输入。
         let hover_enabled=self.settings.hover_switch_pages && can_keep_hover;
-        let manual=hover_enabled && (env.office_hotkey_pressed || env.island_hotkey_pressed ||
+        let manual=hover_enabled && (env.office_hotkey_pressed || env.island_hotkey_pressed || env.memo_hotkey_pressed ||
             ctx.input(|i|i.pointer.any_down() || i.pointer.any_released() || i.raw_scroll_delta!=Vec2::ZERO
                 || i.events.iter().any(|e|matches!(e,egui::Event::Key{pressed:true,..}))));
         // 以静止细线为准，避免收起动画和悬停形变把感应区撑到标签栏以外。
@@ -3925,6 +3933,8 @@ impl App {
                         let clipboard_tab=self.page==3 && self.shelf_tab==1;
                         let clipboard_body=clipboard_tab && Rect::from_min_max(Pos2::new(42.0,31.0),Pos2::new(377.0,124.0)).contains(cursor);
                         let list=match self.page {
+                            MEMO_PAGE if crate::memo::LIST_AREA.contains(cursor) && self.memo.notes.len()>crate::memo::LIST_ROWS
+                                =>Some((&mut self.memo.list_first,self.memo.notes.len()-crate::memo::LIST_ROWS)),
                             CALENDAR_PAGE=>self.calendar_scroll(cursor,env,0),
                             OFFICE_PAGE=>self.office_scroll(cursor,env),
                             TODO_PAGE if crate::pages::TODO_LIST_RECT.contains(cursor)
@@ -3983,7 +3993,7 @@ impl App {
             && !editing && !sorting_shelf && !self.drag_hot && !plugin_drop_hovered
             && !island_prompt_pending && !plugin_notice_detail && !volume_dragging && !time_dragging
             && self.notice.is_none()
-            && !env.office_hotkey_pressed && !env.island_hotkey_pressed
+            && !env.office_hotkey_pressed && !env.island_hotkey_pressed && !env.memo_hotkey_pressed
         {
             env.cursor.and_then(|cursor|self.hover_page_rects.iter()
                 .rposition(|(edge,open,rect,_)|*edge==dock && *open==was_open && rect.contains(cursor))
@@ -4009,6 +4019,7 @@ impl App {
         let page_hover=hover_opened || page_hover && (was_open || !pressed_target && hover_wait.is_none());
         let mut hotkey_closed = false;
         if env.office_hotkey_pressed && self.office_on() && can_keep_hover && !island_prompt_pending && !plugin_notice_detail {self.office_quick();}
+        if env.memo_hotkey_pressed && can_keep_hover && !island_prompt_pending && !plugin_notice_detail {self.memo_quick();}
         if env.island_hotkey_pressed && can_keep_hover && !self.is_editing() && !island_prompt_pending {
             self.forced_open_until = 0.0;
             if toggle_strip { self.hotkey_minimal = !self.hotkey_minimal; }

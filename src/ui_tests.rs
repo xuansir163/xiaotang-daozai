@@ -1879,6 +1879,7 @@ struct H {
     calendar_date: (&'static str, &'static str),
     island_hotkey_pressed: bool,
     pub(crate) office_hotkey_pressed: bool,
+    memo_hotkey_pressed: bool,
     browser_at_top: Option<bool>,
     shown: Option<crate::clock_zone::ShownTime>,
     opaque_surface: bool,
@@ -1904,7 +1905,7 @@ impl H {
         std::env::set_var("DAOZAI_DATA_DIR", &dir);
         let ctx = egui::Context::default();
         let app = App::new(&ctx, Options { fetch_lyrics: false, pet_idle: 1e9 });
-        Self { ctx , app , t: 0.0 , cursor_icon:Default::default() , cursor: None , cmds:vec![] , region:Rect::NOTHING , hit:Rect::NOTHING , watch_outside_hover:false , click_through:false , top_bar_notice:None , animating:false , interactive_transition:false , shapes:Vec::new() , bt:Vec::new() , receivers:Vec::new() , media:Default::default() , power:(None,false) , network:None , system_idle:None , screen_locked:false , fullscreen:false , fullscreen_game:false , calendar_date:("2026-10-28","10月28日 周三") , island_hotkey_pressed:false , office_hotkey_pressed:false , browser_at_top:None , shown:None , opaque_surface:false , handoff_hidden:false , has_glass:false , file_drop_zone:None , hovered_files:vec![] , dropped_files:vec![] , fullscreen_notice:None }
+        Self { ctx , app , t: 0.0 , cursor_icon:Default::default() , cursor: None , cmds:vec![] , region:Rect::NOTHING , hit:Rect::NOTHING , watch_outside_hover:false , click_through:false , top_bar_notice:None , animating:false , interactive_transition:false , shapes:Vec::new() , bt:Vec::new() , receivers:Vec::new() , media:Default::default() , power:(None,false) , network:None , system_idle:None , screen_locked:false , fullscreen:false , fullscreen_game:false , calendar_date:("2026-10-28","10月28日 周三") , island_hotkey_pressed:false , office_hotkey_pressed:false , memo_hotkey_pressed:false , browser_at_top:None , shown:None , opaque_surface:false , handoff_hidden:false , has_glass:false , file_drop_zone:None , hovered_files:vec![] , dropped_files:vec![] , fullscreen_notice:None }
     }
     fn frame(&mut self, events: Vec<egui::Event>) {
         self.frame_at_refresh(events, 60.0);
@@ -1947,6 +1948,7 @@ impl H {
             screen_locked:self.screen_locked,
             island_hotkey_pressed: std::mem::take(&mut self.island_hotkey_pressed),
             office_hotkey_pressed: std::mem::take(&mut self.office_hotkey_pressed),
+            memo_hotkey_pressed: std::mem::take(&mut self.memo_hotkey_pressed),
             fullscreen_hidden:hidden && !self.app.touch_revealed(),
             browser_at_top:self.browser_at_top,
             opaque_surface:self.opaque_surface,
@@ -10259,44 +10261,103 @@ fn adding_todos_keeps_typing_focus_and_leaves_reminders_optional() {
 }
 
 #[test]
-fn memo_page_types_images_and_flushes_to_disk(){
+fn memo_page_manages_multiple_notes_and_opens_images(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
     h.app.show_page(crate::app::MEMO_PAGE);
     h.hover(H::local(300.0,60.0),1.0);
     assert_eq!(h.app.page(),crate::app::MEMO_PAGE);
     let rect=h.app.memo_input_rect.expect("备忘录页应提供正文输入区");
-    assert!(rect.width()>300.0 && rect.height()>100.0,"正文输入区应占满卡片：{rect:?}");
+    assert!(rect.width()>250.0 && rect.height()>100.0,"正文输入区应占满右侧卡片：{rect:?}");
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="备忘")),"标题应显示备忘");
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text().contains("写点什么"))),"空备忘录应显示提示文字");
+    assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="共 1 条")),"左侧应显示条数");
+    for label in ["新建","贴图","删除"] {
+        assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()==label)),"标题栏应有{label}按钮");
+    }
+
+    // 点正文任意位置输入第一条
     h.click(rect.center());
     h.frame(vec![egui::Event::Text("买牛奶".into())]);
     h.frame(vec![egui::Event::Text("，周五交表".into())]);
-    assert_eq!(h.app.memo.text,"买牛奶，周五交表");
+    assert_eq!(h.app.memo.text(),"买牛奶，周五交表");
     assert!(h.app.memo.input_focused,"输入时备忘录应保持焦点");
     assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Focus)),"开始输入应请求窗口焦点");
     for _ in 0..45 {h.frame(vec![]);}
-    assert_eq!(crate::memo::Memo::load().text,"买牛奶，周五交表","停顿后自动保存");
+    assert_eq!(crate::memo::Memo::load().text(),"买牛奶，周五交表","停顿后自动保存");
 
+    // 贴图后点击缩略图可以查看大图
     let image=image::RgbaImage::from_pixel(8,6,image::Rgba([200,40,60,255]));
-    let name=h.app.memo.add_image(&image,h.t).unwrap();
+    let first_image=h.app.memo.add_image(&image,h.t).unwrap();
     h.frame(vec![]);
-    assert_eq!(h.app.memo.images,vec![name.clone()]);
-    assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="贴图")),"标题栏应有贴图入口");
+    assert_eq!(h.app.memo.images(),[first_image.clone()]);
+    let expected_path=h.app.memo.image_path(&first_image);
+    h.cmds.clear();
+    h.click(H::local(162.0,72.0));
+    assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Open(path) if *path==expected_path)),"点击缩略图应打开图片查看器");
+    h.hover(H::local(300.0,200.0),0.2);
 
+    // 新建第二条：条数增加、自动切到新的一条，并直接把焦点放进正文
+    h.click(H::local(240.0,18.0));
+    h.hover(H::local(300.0,120.0),0.3);
+    assert_eq!(h.app.memo.notes.len(),2);
+    assert_eq!(h.app.memo.active,1);
+    assert_eq!(h.app.memo.text(),"");
+    h.frame(vec![egui::Event::Text("第二个备忘".into())]);
+    assert_eq!(h.app.memo.text(),"第二个备忘");
+    assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="共 2 条")));
+
+    // 点左侧列表切回第一条，文字和截图各自独立
+    h.click(H::local(60.0,68.0));
+    h.hover(H::local(300.0,200.0),0.2);
+    assert_eq!(h.app.memo.active,0);
+    assert_eq!(h.app.memo.text(),"买牛奶，周五交表");
+    assert_eq!(h.app.memo.images(),[first_image.clone()]);
+
+    // 删除第一条需要二次确认；删除后图片文件一起清理，第二条还在
+    h.click(H::local(329.0,18.0));
+    h.hover(H::local(300.0,200.0),0.2);
+    assert_eq!(h.app.memo.notes.len(),2,"第一次点删除只进入确认");
+    assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="确认")));
+    h.click(H::local(329.0,18.0));
+    h.hover(H::local(300.0,200.0),0.3);
+    assert_eq!(h.app.memo.notes.len(),1);
+    assert_eq!(h.app.memo.text(),"第二个备忘");
+    assert!(!expected_path.exists(),"删除备忘时应清理它的截图文件");
+    assert_eq!(crate::memo::Memo::load().notes.len(),1,"删除后立即写盘");
+
+    // 切到别的页面再回来内容还在
     h.app.show_page(crate::app::MUSIC_PAGE);
     h.hover(H::local(300.0,60.0),1.0);
     h.app.show_page(crate::app::MEMO_PAGE);
     h.hover(H::local(300.0,60.0),1.0);
-    assert_eq!(h.app.memo.text,"买牛奶，周五交表");
-    assert_eq!(h.app.memo.images,vec![name.clone()],"切页后截图仍保留");
-    let rect=h.app.memo_input_rect.expect("有截图时正文输入区仍在");
-    h.click(egui::Pos2::new(rect.right()-6.0,rect.top()+8.0));
-    h.frame(vec![egui::Event::Text("！".into())]);
-    let edited=h.app.memo.text.clone();
-    assert!(edited.starts_with("买牛奶，周五交表") && edited.ends_with('！'),"返回后可以继续写字：{edited:?}");
-    h.app.save_window_before_exit();
-    assert_eq!(crate::memo::Memo::load().text,edited,"退出前保存尚未落盘的文字");
+    assert_eq!(h.app.memo.notes.len(),1);
+    assert_eq!(h.app.memo.text(),"第二个备忘");
+}
+
+#[test]
+fn memo_hotkey_opens_notes_page_and_focuses_input(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.show_page(crate::app::MUSIC_PAGE);
+    h.hover(H::local(300.0,60.0),1.0);
+    assert_eq!(h.app.page(),crate::app::MUSIC_PAGE);
+    h.cmds.clear();
+    h.memo_hotkey_pressed=true;
+    h.frame(vec![]);
+    h.hover(H::local(300.0,120.0),0.5);
+    assert_eq!(h.app.page(),crate::app::MEMO_PAGE,"全局快捷键应直接打开备忘录页");
+    assert!(h.app.open,"快捷键应展开岛仔");
+    assert!(h.app.memo.input_focused,"呼出后应把光标放进正文");
+    assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Focus)),"呼出后应请求窗口焦点");
+    // 已关闭备忘录页时只提示，不切页
+    let mut h=H::new();
+    h.app.set_page_visible(crate::app::MEMO_PAGE,false);
+    h.app.show_page(crate::app::MUSIC_PAGE);
+    h.hover(H::local(300.0,60.0),1.0);
+    h.memo_hotkey_pressed=true;
+    h.frame(vec![]);
+    assert_eq!(h.app.page(),crate::app::MUSIC_PAGE,"关闭页面的模块不应被快捷键强行打开");
 }
 
 #[test]
